@@ -438,7 +438,8 @@ mirakc isdb-s3 --frontend /dev/dvb/adapter0/frontend0 \
   --frequency FREQUENCY --stream-id STREAM_ID
 ```
 
-The frequency and stream ID must match the tuner and broadcast. This command
+The frequency is the satellite IF frequency in kHz; the stream ID must match
+the tuner and broadcast. This command
 does not descramble the input; use an appropriate descrambling path before TLV
 processing. Reception depends on the frontend and its Linux DVB driver.
 
@@ -448,6 +449,8 @@ processing. Reception depends on the frontend and its Linux DVB driver.
   * One of channel types in `GR`, `BS`, `CS`, `SKY` and `BS4K`
 * channel
   * A channel parameter used in a tuner command template
+* stream-format
+  * `ts` (default) or `tlv`; use `tlv` for a native ISDB-S3 TLV stream
 * extra-args
   * Extra arguments used in a tuner command template
 * services
@@ -676,7 +679,7 @@ Definitions of tuners.  At least, one tuner must be defined.
   * A list of channel types supported by the tuner.
 * command
   * A Mustache template string of a command to open the tuner
-  * The command must output TS packets to `stdout`
+  * The command must output the channel's configured stream format to `stdout`
 * time-limit (optional)
   * A time limit in milliseconds
   * Stop streaming if no TS packet comes from the tuner for the time limit
