@@ -838,7 +838,8 @@ pub struct ProgramsUpdated {
 struct EpgSchedule {
     service_id: ServiceId,
     // EpgScheduleUnits are stored in chronological order.
-    units: [EpgScheduleUnit; Self::MAX_DAYS],
+    #[serde(deserialize_with = "deserialize_schedule_units")]
+    units: Vec<EpgScheduleUnit>,
     #[serde(skip)]
     start_index: usize, // used for implementing a ring buffer on `units`.
     #[serde(skip)]
@@ -846,12 +847,14 @@ struct EpgSchedule {
 }
 
 impl EpgSchedule {
-    const MAX_DAYS: usize = 9;
+    const MAX_DAYS: usize = 33;
 
     fn new(service_id: ServiceId) -> Self {
         EpgSchedule {
             service_id,
-            units: Default::default(),
+            units: std::iter::repeat_with(EpgScheduleUnit::default)
+                .take(Self::MAX_DAYS)
+                .collect(),
             start_index: 0,
             programs: Default::default(),
         }
@@ -905,6 +908,15 @@ impl EpgSchedule {
         programs.shrink_to_fit();
         self.programs = Arc::new(programs);
     }
+}
+
+fn deserialize_schedule_units<'de, D>(deserializer: D) -> Result<Vec<EpgScheduleUnit>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let mut units = Vec::<EpgScheduleUnit>::deserialize(deserializer)?;
+    units.resize_with(EpgSchedule::MAX_DAYS, EpgScheduleUnit::default);
+    Ok(units)
 }
 
 // This type holds TV program information for 1 day.
@@ -1033,6 +1045,8 @@ pub struct EpgChannel {
     pub channel_type: ChannelType,
     pub channel: String,
     #[serde(default)]
+    pub stream_format: crate::config::StreamFormat,
+    #[serde(default)]
     pub extra_args: String,
     pub services: Vec<Sid>,
     pub excluded_services: Vec<Sid>,
@@ -1050,6 +1064,7 @@ impl From<ChannelConfig> for EpgChannel {
             name: config.name,
             channel_type: config.channel_type,
             channel: config.channel,
+            stream_format: config.stream_format,
             extra_args: config.extra_args,
             services: config.services,
             excluded_services: config.excluded_services,
@@ -1190,7 +1205,12 @@ impl EpgProgram {
 impl EitSection {
     fn unit_index(&self) -> usize {
         // A single table holds TV program information for 4 days.
-        (self.table_id as usize % 8) * 4 + self.segment_index() / EpgScheduleUnit::NUM_SEGMENTS
+        let table = match self.table_id {
+            0x8c..=0x93 => self.table_id as usize - 0x8c,
+            0x94..=0x9b => self.table_id as usize - 0x94,
+            _ => self.table_id as usize % 8,
+        };
+        table * 4 + self.segment_index() / EpgScheduleUnit::NUM_SEGMENTS
     }
 
     fn segment_index_in_unit(&self) -> usize {

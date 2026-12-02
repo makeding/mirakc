@@ -214,7 +214,11 @@ where
         let msg = StopStreaming { id: stream.id() };
         let stop_trigger = self.tuner_manager.trigger(msg);
 
-        let template = mustache::compile_str(&self.config.command)?;
+        let command = match service.channel.stream_format {
+            crate::config::StreamFormat::Ts => &self.config.command,
+            crate::config::StreamFormat::Tlv => &self.config.tlv_command,
+        };
+        let template = mustache::compile_str(command)?;
         let data = mustache::MapBuilder::new()
             .insert("sid", &service.sid())?
             .build();
@@ -349,6 +353,7 @@ mod tests {
                     name: Default::default(),
                     channel_type: $channel_type,
                     channel: Default::default(),
+                    stream_format: Default::default(),
                     extra_args: Default::default(),
                     services: Default::default(),
                     excluded_services: Default::default(),

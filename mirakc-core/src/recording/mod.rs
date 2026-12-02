@@ -1320,7 +1320,11 @@ where
         let service_id = program_id.into();
         let schedule = self.schedules.get(&program_id).unwrap();
 
-        let clock = self.epg.call(QueryClock { service_id }).await??;
+        let clock = if schedule.service.channel.stream_format == crate::config::StreamFormat::Ts {
+            Some(self.epg.call(QueryClock { service_id }).await??)
+        } else {
+            None
+        };
 
         let stream = self
             .tuner_manager
@@ -1360,19 +1364,28 @@ where
             .insert_str("channel", &schedule.service.channel.channel)
             .insert("sid", &program_id.sid().value())?
             .insert("eid", &program_id.eid().value())?
-            .insert("clock_pid", &clock.pid)?
-            .insert("clock_pcr", &clock.pcr)?
-            .insert("clock_time", &clock.time)?
             .insert("video_tags", &video_tags)?
             .insert("audio_tags", &audio_tags)?;
+        if let Some(clock) = clock {
+            builder = builder.insert("clock_pid", &clock.pid)?
+                .insert("clock_pcr", &clock.pcr)?
+                .insert("clock_time", &clock.time)?;
+        }
         let data = builder.build();
 
         let mut builder = FilterPipelineBuilder::new(data, false);
+        if schedule.service.channel.stream_format == crate::config::StreamFormat::Tlv {
+            builder.set_content_type("application/octet-stream");
+        }
         builder.add_pre_filters(&self.config.pre_filters, &schedule.options.pre_filters)?;
         if !stream.is_decoded() {
             builder.add_decode_filter(&self.config.filters.decode_filter)?;
         }
-        builder.add_program_filter(&self.config.filters.program_filter)?;
+        let program_filter = match schedule.service.channel.stream_format {
+            crate::config::StreamFormat::Ts => &self.config.filters.program_filter,
+            crate::config::StreamFormat::Tlv => &self.config.filters.tlv_program_filter,
+        };
+        builder.add_program_filter(program_filter)?;
         builder.add_post_filters(&self.config.post_filters, &schedule.options.post_filters)?;
         let (filters, content_type, _) = builder.build();
 

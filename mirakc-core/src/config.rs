@@ -509,6 +509,8 @@ pub struct ChannelConfig {
     pub channel_type: ChannelType,
     pub channel: String,
     #[serde(default)]
+    pub stream_format: StreamFormat,
+    #[serde(default)]
     pub extra_args: String,
     #[serde(default)]
     pub services: Vec<Sid>,
@@ -516,6 +518,14 @@ pub struct ChannelConfig {
     pub excluded_services: Vec<Sid>,
     #[serde(default)]
     pub disabled: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum StreamFormat {
+    #[default]
+    Ts,
+    Tlv,
 }
 
 impl ChannelConfig {
@@ -686,11 +696,23 @@ pub struct FiltersConfig {
     pub service_filter: FilterConfig,
     #[serde(default = "FiltersConfig::default_program_filter")]
     pub program_filter: FilterConfig,
+    #[serde(default = "FiltersConfig::default_tlv_service_filter")]
+    pub tlv_service_filter: FilterConfig,
+    #[serde(default = "FiltersConfig::default_tlv_program_filter")]
+    pub tlv_program_filter: FilterConfig,
     #[serde(default)]
     pub decode_filter: FilterConfig,
 }
 
 impl FiltersConfig {
+    fn default_tlv_service_filter() -> FilterConfig {
+        FilterConfig { command: "mirakc-tlv filter-service --sid={{{sid}}}".to_string() }
+    }
+
+    fn default_tlv_program_filter() -> FilterConfig {
+        FilterConfig { command: "mirakc-tlv filter-program --sid={{{sid}}} --eid={{{eid}}}".to_string() }
+    }
+
     fn default_service_filter() -> FilterConfig {
         FilterConfig {
             command: "mirakc-arib filter-service --sid={{{sid}}}".to_string(),
@@ -728,6 +750,8 @@ impl FiltersConfig {
             .validate("filters", "service-filter", true);
         self.program_filter
             .validate("filters", "program-filter", true);
+        self.tlv_service_filter.validate("filters", "tlv-service-filter", true);
+        self.tlv_program_filter.validate("filters", "tlv-program-filter", true);
         self.decode_filter
             .validate("filters", "decode-filter", false);
     }
@@ -740,6 +764,8 @@ impl Default for FiltersConfig {
             service_filter: Self::default_service_filter(),
             decode_filter: Default::default(),
             program_filter: Self::default_program_filter(),
+            tlv_service_filter: Self::default_tlv_service_filter(),
+            tlv_program_filter: Self::default_tlv_program_filter(),
         }
     }
 }
@@ -857,6 +883,7 @@ macro_rules! define_job_config {
         $name:ident,
         $label:literal,
         $default_command:literal => $default_command_value:literal,
+        $default_tlv_command:literal => $default_tlv_command_value:literal,
         $default_schedule:literal => $default_schedule_value:literal,
         $default_timeout:literal => $default_timeout_value:expr,
     ) => {
@@ -866,6 +893,8 @@ macro_rules! define_job_config {
         pub struct $name {
             #[serde(default = $default_command)]
             pub command: String,
+            #[serde(default = $default_tlv_command)]
+            pub tlv_command: String,
             #[serde(default = $default_schedule)]
             pub schedule: String,
             #[serde(default = $default_timeout, with = "humantime_serde")]
@@ -877,6 +906,10 @@ macro_rules! define_job_config {
         impl $name {
             fn default_command() -> String {
                 $default_command_value.to_string()
+            }
+
+            fn default_tlv_command() -> String {
+                $default_tlv_command_value.to_string()
             }
 
             fn default_schedule() -> String {
@@ -928,6 +961,7 @@ macro_rules! define_job_config {
             fn default() -> Self {
                 Self {
                     command: Self::default_command(),
+                    tlv_command: Self::default_tlv_command(),
                     schedule: Self::default_schedule(),
                     timeout: Self::default_timeout(),
                     disabled: false,
@@ -944,6 +978,8 @@ define_job_config! {
         "mirakc-arib scan-services\
          {{#sids}} --sids={{{.}}}{{/sids}}\
          {{#xsids}} --xsids={{{.}}}{{/xsids}}",
+    "ScanServicesJobConfig::default_tlv_command" =>
+        "mirakc-tlv scan-services{{#sids}} --sids={{{.}}}{{/sids}}{{#xsids}} --xsids={{{.}}}{{/xsids}}",
     // execute at 08:01 and 20:01 every day
     "ScanServicesJobConfig::default_schedule" =>
         "0 1 8,20 * * * *",
@@ -958,6 +994,7 @@ define_job_config! {
         "mirakc-arib sync-clocks\
          {{#sids}} --sids={{{.}}}{{/sids}}\
          {{#xsids}} --xsids={{{.}}}{{/xsids}}",
+    "SyncClocksJobConfig::default_tlv_command" => "",
     // execute at 08:11 and 20:11 every day
     "SyncClocksJobConfig::default_schedule" =>
         "0 11 8,20 * * * *",
@@ -972,6 +1009,8 @@ define_job_config! {
         "mirakc-arib collect-eits\
          {{#sids}} --sids={{{.}}}{{/sids}}\
          {{#xsids}} --xsids={{{.}}}{{/xsids}}",
+    "UpdateSchedulesJobConfig::default_tlv_command" =>
+        "mirakc-tlv collect-eits{{#sids}} --sids={{{.}}}{{/sids}}{{#xsids}} --xsids={{{.}}}{{/xsids}}",
     // execute at 08:21 and 20:21 every day
     "UpdateSchedulesJobConfig::default_schedule" =>
         "0 21 8,20 * * * *",
@@ -1029,11 +1068,16 @@ impl RecordingConfig {
 pub struct TimeshiftConfig {
     #[serde(default = "TimeshiftConfig::default_command")]
     pub command: String,
+    #[serde(default = "TimeshiftConfig::default_tlv_command")]
+    pub tlv_command: String,
     #[serde(default)]
     pub recorders: IndexMap<String, TimeshiftRecorderConfig>,
 }
 
 impl TimeshiftConfig {
+    fn default_tlv_command() -> String {
+        "mirakc-tlv record-service --sid={{{sid}}} --file={{{file}}} --chunk-size={{{chunk_size}}} --num-chunks={{{num_chunks}}} --start-pos={{{start_pos}}}".to_string()
+    }
     pub fn is_enabled(&self) -> bool {
         !self.command.is_empty() && !self.recorders.is_empty()
     }
@@ -1066,6 +1110,7 @@ impl Default for TimeshiftConfig {
     fn default() -> Self {
         TimeshiftConfig {
             command: TimeshiftConfig::default_command(),
+            tlv_command: TimeshiftConfig::default_tlv_command(),
             recorders: IndexMap::new(),
         }
     }
@@ -1259,6 +1304,8 @@ pub struct LocalOnairProgramTrackerConfig {
     pub excluded_services: HashSet<ServiceId>,
     #[serde(default = "LocalOnairProgramTrackerConfig::default_command")]
     pub command: String,
+    #[serde(default = "LocalOnairProgramTrackerConfig::default_tlv_command")]
+    pub tlv_command: String,
     pub uses: LocalOnairProgramTrackerUses,
     // Internal properties
     #[serde(default, skip)]
@@ -1266,6 +1313,13 @@ pub struct LocalOnairProgramTrackerConfig {
 }
 
 impl LocalOnairProgramTrackerConfig {
+    pub fn default_tlv_command() -> String {
+        if cfg!(target_os = "macos") {
+            "gtimeout 5s mirakc-tlv collect-eitpf --sids={{{sid}}}".to_string()
+        } else {
+            "timeout 5s mirakc-tlv collect-eitpf --sids={{{sid}}}".to_string()
+        }
+    }
     pub fn default_command() -> String {
         if cfg!(target_os = "macos") {
             "gtimeout 5s mirakc-arib collect-eitpf --sids={{{sid}}}".to_string()
@@ -2184,6 +2238,7 @@ mod tests {
                 name: "x".to_string(),
                 channel_type: ChannelType::GR,
                 channel: "y".to_string(),
+                stream_format: StreamFormat::Ts,
                 extra_args: "".to_string(),
                 services: vec![],
                 excluded_services: vec![],
@@ -2276,6 +2331,7 @@ mod tests {
                 name: "ch".to_string(),
                 channel_type: ChannelType::GR,
                 channel: "1".to_string(),
+                stream_format: StreamFormat::Ts,
                 extra_args: "".to_string(),
                 services: vec![],
                 excluded_services: vec![],
@@ -2419,6 +2475,7 @@ mod tests {
             name: "test".to_string(),
             channel_type: ChannelType::GR,
             channel: "test".to_string(),
+            stream_format: StreamFormat::Ts,
             extra_args: "".to_string(),
             services: vec![],
             excluded_services: vec![],
@@ -3261,6 +3318,7 @@ mod tests {
             .unwrap(),
             TimeshiftConfig {
                 command: "true".to_string(),
+                tlv_command: TimeshiftConfig::default_tlv_command(),
                 recorders: indexmap! {
                     "test".to_string() => timeshift_recorder_config(),
                 },
@@ -3630,6 +3688,7 @@ mod tests {
             services: Default::default(),
             excluded_services: Default::default(),
             command: LocalOnairProgramTrackerConfig::default_command(),
+            tlv_command: LocalOnairProgramTrackerConfig::default_tlv_command(),
             uses: LocalOnairProgramTrackerUses {
                 tuner: "tuner".to_string(),
             },

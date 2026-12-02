@@ -163,6 +163,9 @@ fn build_filters(
         .build();
 
     let mut builder = FilterPipelineBuilder::new(data, false); // not seekable
+    if channel.stream_format == crate::config::StreamFormat::Tlv {
+        builder.set_content_type("application/octet-stream");
+    }
     builder.add_pre_filters(&config.pre_filters, &filter_setting.pre_filters)?;
     if !decoded && filter_setting.decode {
         builder.add_decode_filter(&config.filters.decode_filter)?;

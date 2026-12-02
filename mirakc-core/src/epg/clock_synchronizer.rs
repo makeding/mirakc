@@ -44,10 +44,13 @@ where
         self,
         ctx: &C,
     ) -> Vec<(EpgChannel, Option<HashMap<ServiceId, Clock>>)> {
-        let command = &self.config.jobs.sync_clocks.command;
         let mut results = Vec::new();
 
         for channel in self.config.channels.iter() {
+            if channel.stream_format == crate::config::StreamFormat::Tlv {
+                continue;
+            }
+            let command = &self.config.jobs.sync_clocks.command;
             let result = match Self::sync_clocks_in_channel(
                 channel,
                 command,

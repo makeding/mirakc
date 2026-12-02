@@ -26,6 +26,10 @@ impl FilterPipelineBuilder {
         (self.filters, self.content_type, self.seekable)
     }
 
+    pub fn set_content_type(&mut self, content_type: &str) {
+        self.content_type = content_type.to_string();
+    }
+
     pub fn add_pre_filters(
         &mut self,
         pre_filters: &HashMap<String, PreFilterConfig>,

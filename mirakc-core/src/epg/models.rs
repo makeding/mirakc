@@ -26,19 +26,25 @@ pub struct EitSection {
 
 impl EitSection {
     pub fn is_valid(&self) -> bool {
-        matches!(self.table_id, 0x50 | 0x51 | 0x58 | 0x59)
+        matches!(self.table_id, 0x50..=0x5f | 0x8c..=0x9b)
     }
 
     pub fn is_basic(&self) -> bool {
         match self.table_id {
             0x50..=0x57 => true,
             0x58..=0x5F => false,
+            0x8c..=0x93 => true,
+            0x94..=0x9b => false,
             _ => panic!("Invalid table_id"),
         }
     }
 
     pub fn table_index(&self) -> usize {
-        self.table_id as usize - 0x50
+        match self.table_id {
+            0x8c..=0x93 => self.table_id as usize - 0x8c,
+            0x94..=0x9b => self.table_id as usize - 0x94,
+            _ => self.table_id as usize - 0x50,
+        }
     }
 
     pub fn segment_index(&self) -> usize {

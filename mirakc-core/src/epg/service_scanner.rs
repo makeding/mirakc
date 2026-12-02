@@ -44,10 +44,13 @@ where
         self,
         ctx: &C,
     ) -> Vec<(EpgChannel, Option<IndexMap<ServiceId, EpgService>>)> {
-        let command = &self.config.jobs.scan_services.command;
         let mut results = Vec::new();
 
         for channel in self.config.channels.iter() {
+            let command = match channel.stream_format {
+                crate::config::StreamFormat::Ts => &self.config.jobs.scan_services.command,
+                crate::config::StreamFormat::Tlv => &self.config.jobs.scan_services.tlv_command,
+            };
             let result = match Self::scan_services_in_channel(
                 channel,
                 command,

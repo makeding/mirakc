@@ -75,6 +75,7 @@ impl<T> TimeshiftRecorder<T> {
                 name: "".to_string(),
                 channel_type: ChannelType::GR,
                 channel: "".to_string(),
+                stream_format: Default::default(),
                 extra_args: "".to_string(),
                 services: vec![],
                 excluded_services: vec![],
@@ -379,7 +380,11 @@ where
             .insert("num_chunks", &config.num_chunks)?
             .insert("start_pos", &start_pos)?
             .build();
-        let template = mustache::compile_str(&self.config.timeshift.command)?;
+        let command = match channel.stream_format {
+            crate::config::StreamFormat::Ts => &self.config.timeshift.command,
+            crate::config::StreamFormat::Tlv => &self.config.timeshift.tlv_command,
+        };
+        let template = mustache::compile_str(command)?;
         cmds.push(template.render_data_to_string(&data)?);
 
         let mut pipeline = spawn_pipeline(cmds, stream.id(), "timeshift", ctx)?;

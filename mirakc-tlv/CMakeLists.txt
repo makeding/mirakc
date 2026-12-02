@@ -1,0 +1,8 @@
+cmake_minimum_required(VERSION 3.16)
+project(mirakc-tlv LANGUAGES CXX)
+
+find_package(aribtlv 0.6.1 REQUIRED CONFIG)
+add_executable(mirakc-tlv main.cpp filter.cpp record.cpp)
+target_compile_features(mirakc-tlv PRIVATE cxx_std_20)
+target_link_libraries(mirakc-tlv PRIVATE aribtlv::aribtlv)
+install(TARGETS mirakc-tlv RUNTIME DESTINATION bin)

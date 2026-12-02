@@ -69,7 +69,11 @@ where
     let service_id = program_id.into();
     let program = epg.call(epg::QueryProgram { program_id }).await??;
     let service = epg.call(epg::QueryService { service_id }).await??;
-    let clock = epg.call(epg::QueryClock { service_id }).await??;
+    let clock = if service.channel.stream_format == crate::config::StreamFormat::Ts {
+        Some(epg.call(epg::QueryClock { service_id }).await??)
+    } else {
+        None
+    };
 
     let stream = tuner_manager
         .call(tuner::StartStreaming {
@@ -88,7 +92,7 @@ where
         &config,
         &user,
         &filter_setting,
-        &clock,
+        clock.as_ref(),
         &service,
         &program,
         stream.is_decoded(),
@@ -161,13 +165,17 @@ where
     let service_id = program_id.into();
     let program = epg.call(epg::QueryProgram { program_id }).await??;
     let service = epg.call(epg::QueryService { service_id }).await??;
-    let clock = epg.call(epg::QueryClock { service_id }).await??;
+    let clock = if service.channel.stream_format == crate::config::StreamFormat::Ts {
+        Some(epg.call(epg::QueryClock { service_id }).await??)
+    } else {
+        None
+    };
 
     let (_, content_type, seekable) = build_filters(
         &config,
         &user,
         &filter_setting,
-        &clock,
+        clock.as_ref(),
         &service,
         &program,
         false, // This is a dummy but works properly.
@@ -192,7 +200,7 @@ fn build_filters(
     config: &Config,
     user: &TunerUser,
     filter_setting: &FilterSetting,
-    clock: &Clock,
+    clock: Option<&Clock>,
     service: &EpgService,
     program: &EpgProgram,
     decoded: bool,
@@ -217,11 +225,13 @@ fn build_filters(
         .insert("user", &user)?
         .insert("sid", &program.id.sid().value())?
         .insert("eid", &program.id.eid().value())?
-        .insert("clock_pid", &clock.pid)?
-        .insert("clock_pcr", &clock.pcr)?
-        .insert("clock_time", &clock.time)?
         .insert("video_tags", &video_tags)?
         .insert("audio_tags", &audio_tags)?;
+    if let Some(clock) = clock {
+        builder = builder.insert("clock_pid", &clock.pid)?
+            .insert("clock_pcr", &clock.pcr)?
+            .insert("clock_time", &clock.time)?;
+    }
     if let Some(max_start_delay) = config.server.program_stream_max_start_delay {
         // Round off the fractional (nanosecond) part of the duration.
         //
@@ -234,11 +244,18 @@ fn build_filters(
     let data = builder.build();
 
     let mut builder = FilterPipelineBuilder::new(data, false); // not seekable
+    if service.channel.stream_format == crate::config::StreamFormat::Tlv {
+        builder.set_content_type("application/octet-stream");
+    }
     builder.add_pre_filters(&config.pre_filters, &filter_setting.pre_filters)?;
     if !decoded && filter_setting.decode {
         builder.add_decode_filter(&config.filters.decode_filter)?;
     }
-    builder.add_program_filter(&config.filters.program_filter)?;
+    let program_filter = match service.channel.stream_format {
+        crate::config::StreamFormat::Ts => &config.filters.program_filter,
+        crate::config::StreamFormat::Tlv => &config.filters.tlv_program_filter,
+    };
+    builder.add_program_filter(program_filter)?;
     builder.add_post_filters(&config.post_filters, &filter_setting.post_filters)?;
     Ok(builder.build())
 }

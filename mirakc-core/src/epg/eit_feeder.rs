@@ -52,6 +52,7 @@ where
                     name: sv.channel.name.clone(),
                     channel_type: sv.channel.channel_type,
                     channel: sv.channel.channel.clone(),
+                    stream_format: sv.channel.stream_format,
                     extra_args: sv.channel.extra_args.clone(),
                     services: vec![sv.sid()],
                     excluded_services: vec![],
@@ -61,6 +62,7 @@ where
 
         EitCollector::new(
             self.config.jobs.update_schedules.command.clone(),
+            self.config.jobs.update_schedules.tlv_command.clone(),
             self.config.jobs.update_schedules.timeout,
             channels,
             self.tuner_manager.clone(),
@@ -128,6 +130,7 @@ where
 
 pub struct EitCollector<T, E> {
     command: String,
+    tlv_command: String,
     timeout: Duration,
     channels: Vec<EpgChannel>,
     tuner_manager: T,
@@ -150,6 +153,7 @@ where
 
     pub fn new(
         command: String,
+        tlv_command: String,
         timeout: Duration,
         channels: Vec<EpgChannel>,
         tuner_manager: T,
@@ -157,6 +161,7 @@ where
     ) -> Self {
         EitCollector {
             command,
+            tlv_command,
             timeout,
             channels,
             tuner_manager,
@@ -166,9 +171,13 @@ where
 
     pub async fn collect_schedules<C: Spawn>(self, ctx: &C) -> Result<(), Error> {
         for channel in self.channels.iter() {
+            let command = match channel.stream_format {
+                crate::config::StreamFormat::Ts => &self.command,
+                crate::config::StreamFormat::Tlv => &self.tlv_command,
+            };
             Self::collect_eits_in_channel(
                 channel,
-                &self.command,
+                command,
                 self.timeout,
                 &self.tuner_manager,
                 &self.epg,

@@ -90,6 +90,7 @@ macro_rules! channel {
             name: $name.to_string(),
             channel_type: $channel_type,
             channel: $channel.to_string(),
+            stream_format: Default::default(),
             extra_args: "".to_string(),
             services: vec![],
             excluded_services: vec![],

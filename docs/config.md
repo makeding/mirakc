@@ -420,6 +420,16 @@ The following host names are always allowed regardless of this setting:
 
 Definitions of channels.  At least, one channel must be defined.
 
+BS4K channels can carry either MPEG-TS or native TLV/MMT. Native TLV/MMT
+support keeps the broadcast format through service discovery, programme
+information, streaming and recording; it must coexist with existing TS inputs.
+
+The `mirakc-tlv` helper requires libaribtlv 0.6.1 or newer. Install its CMake
+package and run `make build-tlv`; set `CMAKE_PREFIX_PATH` when the package is
+installed outside the standard search paths. The resulting executable is
+`mirakc-tlv/build/mirakc-tlv` and must be available on the executable search
+path for the configured commands.
+
 * name
   * An arbitrary name of the channel
 * type
