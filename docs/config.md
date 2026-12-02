@@ -424,11 +424,23 @@ BS4K channels can carry either MPEG-TS or native TLV/MMT. Native TLV/MMT
 support keeps the broadcast format through service discovery, programme
 information, streaming and recording; it must coexist with existing TS inputs.
 
-The `mirakc-tlv` helper requires libaribtlv 0.6.1 or newer. Install its CMake
-package and run `make build-tlv`; set `CMAKE_PREFIX_PATH` when the package is
-installed outside the standard search paths. The resulting executable is
-`mirakc-tlv/build/mirakc-tlv` and must be available on the executable search
-path for the configured commands.
+Building mirakc requires libaribtlv 0.6.1 or newer and pkg-config. Install the
+library and its development files before running `make build`. Set
+`PKG_CONFIG_PATH` if the library's pkg-config file is outside the standard
+search paths. TLV processing is included in the mirakc executable.
+
+TLV/MMT input must already be descrambled. On Linux, the built-in DVB tuner
+command can open an ISDB-S3 frontend and write its transport stream to stdout:
+
+```sh
+mirakc isdb-s3 --frontend /dev/dvb/adapter0/frontend0 \
+  --demux /dev/dvb/adapter0/demux0 --dvr /dev/dvb/adapter0/dvr0 \
+  --frequency FREQUENCY --stream-id STREAM_ID
+```
+
+The frequency and stream ID must match the tuner and broadcast. This command
+does not descramble the input; use an appropriate descrambling path before TLV
+processing. Reception depends on the frontend and its Linux DVB driver.
 
 * name
   * An arbitrary name of the channel

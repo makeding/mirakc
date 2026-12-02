@@ -1,8 +1,12 @@
+#[cfg(target_os = "linux")]
+mod isdbs3;
 mod migrate;
 mod openapi;
 mod rebuild_timeshift;
 mod serve;
 
+use std::ffi::CString;
+use std::os::unix::ffi::OsStrExt;
 use std::path::PathBuf;
 
 use clap::Parser;
@@ -48,6 +52,26 @@ enum Command {
 
 #[tokio::main]
 async fn main() {
+    let args: Vec<_> = std::env::args_os().collect();
+    #[cfg(target_os = "linux")]
+    if args.get(1).is_some_and(|arg| arg == "isdb-s3") {
+        if let Err(err) = isdbs3::main(&args[2..]) {
+            eprintln!("{err}");
+            std::process::exit(1);
+        }
+        return;
+    }
+    if args.get(1).is_some_and(|arg| arg == "tlv") {
+        let args: Vec<CString> = args
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != 1)
+            .map(|(_, arg)| CString::new(arg.as_os_str().as_bytes()).unwrap())
+            .collect();
+        let argv: Vec<_> = args.iter().map(|arg| arg.as_ptr()).collect();
+        let code = unsafe { mirakc_tlv_run(argv.len() as i32, argv.as_ptr()) };
+        std::process::exit(code);
+    }
     let cl = CommandLine::parse();
 
     // Disable logging in the `openapi` command if the OpenAPI document will be output to STDOUT.
@@ -72,6 +96,13 @@ async fn main() {
             serve::main(config).await
         }
     }
+}
+
+unsafe extern "C" {
+    fn mirakc_tlv_run(
+        argc: std::ffi::c_int,
+        argv: *const *const std::ffi::c_char,
+    ) -> std::ffi::c_int;
 }
 
 fn auto_migrate() -> bool {

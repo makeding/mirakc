@@ -1323,10 +1323,12 @@ version = "4.0.0-dev.0"
 dependencies = [
  "actlet",
  "assert_matches",
+ "cc",
  "chrono",
  "clap",
  "humantime",
  "mirakc-core",
+ "pkg-config",
  "semver",
  "serde_json",
  "serde_norway",

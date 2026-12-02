@@ -18,6 +18,14 @@ use url::Url;
 use crate::models::*;
 use crate::tuner::TunerSubscriptionId;
 
+fn tlv_command(args: &str) -> String {
+    let exe = std::env::current_exe().expect("failed to resolve current executable");
+    format!(
+        "{} tlv {args}",
+        shell_words::quote(exe.to_str().expect("executable path is not UTF-8"))
+    )
+}
+
 macro_rules! fail {
     ($($args:expr),+) => {{
         if cfg!(test) {
@@ -706,11 +714,15 @@ pub struct FiltersConfig {
 
 impl FiltersConfig {
     fn default_tlv_service_filter() -> FilterConfig {
-        FilterConfig { command: "mirakc-tlv filter-service --sid={{{sid}}}".to_string() }
+        FilterConfig {
+            command: tlv_command("filter-service --sid={{{sid}}}"),
+        }
     }
 
     fn default_tlv_program_filter() -> FilterConfig {
-        FilterConfig { command: "mirakc-tlv filter-program --sid={{{sid}}} --eid={{{eid}}}".to_string() }
+        FilterConfig {
+            command: tlv_command("filter-program --sid={{{sid}}} --eid={{{eid}}}"),
+        }
     }
 
     fn default_service_filter() -> FilterConfig {
@@ -750,8 +762,10 @@ impl FiltersConfig {
             .validate("filters", "service-filter", true);
         self.program_filter
             .validate("filters", "program-filter", true);
-        self.tlv_service_filter.validate("filters", "tlv-service-filter", true);
-        self.tlv_program_filter.validate("filters", "tlv-program-filter", true);
+        self.tlv_service_filter
+            .validate("filters", "tlv-service-filter", true);
+        self.tlv_program_filter
+            .validate("filters", "tlv-program-filter", true);
         self.decode_filter
             .validate("filters", "decode-filter", false);
     }
@@ -909,7 +923,11 @@ macro_rules! define_job_config {
             }
 
             fn default_tlv_command() -> String {
-                $default_tlv_command_value.to_string()
+                if $default_tlv_command_value.is_empty() {
+                    String::new()
+                } else {
+                    tlv_command($default_tlv_command_value)
+                }
             }
 
             fn default_schedule() -> String {
@@ -979,7 +997,7 @@ define_job_config! {
          {{#sids}} --sids={{{.}}}{{/sids}}\
          {{#xsids}} --xsids={{{.}}}{{/xsids}}",
     "ScanServicesJobConfig::default_tlv_command" =>
-        "mirakc-tlv scan-services{{#sids}} --sids={{{.}}}{{/sids}}{{#xsids}} --xsids={{{.}}}{{/xsids}}",
+        "scan-services{{#sids}} --sids={{{.}}}{{/sids}}{{#xsids}} --xsids={{{.}}}{{/xsids}}",
     // execute at 08:01 and 20:01 every day
     "ScanServicesJobConfig::default_schedule" =>
         "0 1 8,20 * * * *",
@@ -1010,7 +1028,7 @@ define_job_config! {
          {{#sids}} --sids={{{.}}}{{/sids}}\
          {{#xsids}} --xsids={{{.}}}{{/xsids}}",
     "UpdateSchedulesJobConfig::default_tlv_command" =>
-        "mirakc-tlv collect-eits{{#sids}} --sids={{{.}}}{{/sids}}{{#xsids}} --xsids={{{.}}}{{/xsids}}",
+        "collect-eits{{#sids}} --sids={{{.}}}{{/sids}}{{#xsids}} --xsids={{{.}}}{{/xsids}}",
     // execute at 08:21 and 20:21 every day
     "UpdateSchedulesJobConfig::default_schedule" =>
         "0 21 8,20 * * * *",
@@ -1076,7 +1094,9 @@ pub struct TimeshiftConfig {
 
 impl TimeshiftConfig {
     fn default_tlv_command() -> String {
-        "mirakc-tlv record-service --sid={{{sid}}} --file={{{file}}} --chunk-size={{{chunk_size}}} --num-chunks={{{num_chunks}}} --start-pos={{{start_pos}}}".to_string()
+        tlv_command(
+            "record-service --sid={{{sid}}} --file={{{file}}} --chunk-size={{{chunk_size}}} --num-chunks={{{num_chunks}}} --start-pos={{{start_pos}}}",
+        )
     }
     pub fn is_enabled(&self) -> bool {
         !self.command.is_empty() && !self.recorders.is_empty()
@@ -1315,9 +1335,15 @@ pub struct LocalOnairProgramTrackerConfig {
 impl LocalOnairProgramTrackerConfig {
     pub fn default_tlv_command() -> String {
         if cfg!(target_os = "macos") {
-            "gtimeout 5s mirakc-tlv collect-eitpf --sids={{{sid}}}".to_string()
+            format!(
+                "gtimeout 5s {}",
+                tlv_command("collect-eitpf --sids={{{sid}}}")
+            )
         } else {
-            "timeout 5s mirakc-tlv collect-eitpf --sids={{{sid}}}".to_string()
+            format!(
+                "timeout 5s {}",
+                tlv_command("collect-eitpf --sids={{{sid}}}")
+            )
         }
     }
     pub fn default_command() -> String {

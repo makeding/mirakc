@@ -228,7 +228,8 @@ fn build_filters(
         .insert("video_tags", &video_tags)?
         .insert("audio_tags", &audio_tags)?;
     if let Some(clock) = clock {
-        builder = builder.insert("clock_pid", &clock.pid)?
+        builder = builder
+            .insert("clock_pid", &clock.pid)?
             .insert("clock_pcr", &clock.pcr)?
             .insert("clock_time", &clock.time)?;
     }

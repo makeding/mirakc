@@ -36,11 +36,6 @@ build: OPTIONS ?=
 build:
 	cargo build --locked $(OPTIONS)
 
-.PHONY: build-tlv
-build-tlv:
-	cmake -S mirakc-tlv -B mirakc-tlv/build
-	cmake --build mirakc-tlv/build
-
 # Always run w/ --all-features.
 #
 # Check slower tests:

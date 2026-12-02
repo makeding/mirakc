@@ -363,6 +363,7 @@ where
             services: hashset![service_id],
             excluded_services: hashset![],
             command: LocalOnairProgramTrackerConfig::default_command(),
+            tlv_command: LocalOnairProgramTrackerConfig::default_tlv_command(),
             uses: LocalOnairProgramTrackerUses {
                 tuner: "".to_string(),
             },

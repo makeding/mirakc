@@ -1,6 +1,7 @@
 #include <aribtlv/demuxer.hpp>
 #include "filter.hpp"
 #include "record.hpp"
+#include "mirakc_tlv.h"
 
 #include <array>
 #include <cstdint>
@@ -36,7 +37,7 @@ public:
     }
 
     void onMhSdtSnapshot(const aribtlv::MhSdtSnapshot& snapshot) override {
-        if (!snapshot.current_next || done) return;
+        if (!snapshot.current_next || snapshot.table_id != 0x9f || done) return;
         std::cout << '[';
         bool first = true;
         for (const auto& service : snapshot.services) {
@@ -168,7 +169,7 @@ public:
     }
 };
 
-int main(int argc, char** argv) {
+extern "C" int mirakc_tlv_run(int argc, const char *const *argv) {
     if (argc == 7 && std::string_view(argv[1]) == "record-service" &&
         std::string_view(argv[2]).starts_with("--sid=") && std::string_view(argv[3]).starts_with("--file=") &&
         std::string_view(argv[4]).starts_with("--chunk-size=") && std::string_view(argv[5]).starts_with("--num-chunks=") &&

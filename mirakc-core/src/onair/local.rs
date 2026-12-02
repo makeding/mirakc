@@ -373,6 +373,7 @@ mod tests {
             services: hashset![],
             excluded_services: hashset![],
             command,
+            tlv_command: String::new(),
             uses: LocalOnairProgramTrackerUses {
                 tuner: "".to_string(),
             },
@@ -415,6 +416,7 @@ mod tests {
             services: hashset![],
             excluded_services: hashset![],
             command: "".to_string(),
+            tlv_command: String::new(),
             uses: LocalOnairProgramTrackerUses {
                 tuner: "".to_string(),
             },
@@ -430,6 +432,7 @@ mod tests {
             services: hashset![],
             excluded_services: hashset![],
             command: "".to_string(),
+            tlv_command: String::new(),
             uses: LocalOnairProgramTrackerUses {
                 tuner: "".to_string(),
             },
@@ -445,6 +448,7 @@ mod tests {
             services: hashset![(1, 2).into()],
             excluded_services: hashset![],
             command: "".to_string(),
+            tlv_command: String::new(),
             uses: LocalOnairProgramTrackerUses {
                 tuner: "".to_string(),
             },
@@ -460,6 +464,7 @@ mod tests {
             services: hashset![(1, 2).into()],
             excluded_services: hashset![],
             command: "".to_string(),
+            tlv_command: String::new(),
             uses: LocalOnairProgramTrackerUses {
                 tuner: "".to_string(),
             },
@@ -475,6 +480,7 @@ mod tests {
             services: hashset![],
             excluded_services: hashset![(1, 2).into()],
             command: "".to_string(),
+            tlv_command: String::new(),
             uses: LocalOnairProgramTrackerUses {
                 tuner: "".to_string(),
             },
@@ -490,6 +496,7 @@ mod tests {
             services: hashset![],
             excluded_services: hashset![(1, 2).into()],
             command: "".to_string(),
+            tlv_command: String::new(),
             uses: LocalOnairProgramTrackerUses {
                 tuner: "".to_string(),
             },
@@ -505,6 +512,7 @@ mod tests {
             services: hashset![(1, 2).into()],
             excluded_services: hashset![(1, 2).into()],
             command: "".to_string(),
+            tlv_command: String::new(),
             uses: LocalOnairProgramTrackerUses {
                 tuner: "".to_string(),
             },
@@ -520,6 +528,7 @@ mod tests {
             services: hashset![(1, 2).into()],
             excluded_services: hashset![(1, 2).into()],
             command: "".to_string(),
+            tlv_command: String::new(),
             uses: LocalOnairProgramTrackerUses {
                 tuner: "".to_string(),
             },
