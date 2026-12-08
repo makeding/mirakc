@@ -171,6 +171,7 @@ impl From<(&ChannelConfig, &TsService)> for EpgService {
             remote_control_key_id: sv.remote_control_key_id,
             name: sv.name.clone(),
             channel: ch.clone().into(),
+            alternatives: Vec::new(),
         }
     }
 }

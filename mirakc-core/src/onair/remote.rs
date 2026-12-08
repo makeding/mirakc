@@ -10,7 +10,6 @@ use crate::config::RemoteOnairProgramTrackerConfig;
 use crate::epg::EpgProgram;
 use crate::epg::QueryProgram;
 use crate::epg::QueryService;
-use crate::models::MirakurunProgram;
 use crate::models::ServiceId;
 use crate::web::WebOnairProgram;
 
@@ -151,64 +150,25 @@ where
         }
 
         let msg = OnairProgramChanged {
-            service_id: onair_program.service_id(),
+            service_id: onair_program.service_id,
             current: self.convert_program(onair_program.current).await,
             next: self.convert_program(onair_program.next).await,
         };
         self.emitter.emit(msg).await;
     }
 
-    // MirakurunProgram is not compatible with EpgProgram.
-    // Some of information might be lost...
-    //
-    // The same situation occurs when fetching on-air program information from
-    // web endpoints that broadcasters provide, such as NHK's Now On Air API
-    // (ver.2).
-    async fn convert_program(&self, program: Option<MirakurunProgram>) -> Option<Arc<EpgProgram>> {
-        let program = program?;
-        let program_id = program.id;
-        let mut converted = EpgProgram::new(program_id);
-        converted.start_at = program.start_at;
-        converted.duration = program.duration;
-        converted.scrambled = !program.is_free;
-        converted.name = program.name;
-        converted.description = program.description;
-        converted.extended = program.extended;
-        converted.genres = program.genres;
-        // Supplement properties with information in EPG.
-        if let Ok(Ok(epg)) = self.epg.call(QueryProgram { program_id }).await {
-            let check: MirakurunProgram = epg.clone().into();
-            if program.video != check.video {
-                tracing::debug!(
-                    tracker.name = self.name,
-                    %program.id,
-                    maybe_lost = "program.video",
-                );
+    async fn convert_program(&self, program: Option<serde_json::Value>) -> Option<Arc<EpgProgram>> {
+        let mut converted = match EpgProgram::from_remote(program?) {
+            Ok(program) => program,
+            Err(err) => {
+                tracing::error!(%err, tracker.name = self.name, "Invalid remote on-air programme");
+                return None;
             }
+        };
+        if let Ok(Ok(epg)) = self.epg.call(QueryProgram { program_id: converted.id }).await {
             converted.video = epg.video;
-            if program.audio != check.audio || program.audios != check.audios {
-                tracing::debug!(
-                    tracker.name = self.name,
-                    %program.id,
-                    maybe_lost = "program.audios",
-                );
-            }
             converted.audios = epg.audios;
-            if program.series != check.series {
-                tracing::debug!(
-                    tracker.name = self.name,
-                    %program.id,
-                    maybe_lost = "program.series",
-                );
-            }
             converted.series = epg.series;
-            if program.related_items != check.related_items {
-                tracing::debug!(
-                    tracker.name = self.name,
-                    %program.id,
-                    maybe_lost = "program.event_group",
-                );
-            }
             converted.event_group = epg.event_group;
         }
         Some(Arc::new(converted))
@@ -245,15 +205,6 @@ impl WebOnairProgram {
         self.current.is_none() && self.next.is_none()
     }
 
-    fn service_id(&self) -> ServiceId {
-        if let Some(ref program) = self.current {
-            program.id.into()
-        } else if let Some(ref program) = self.next {
-            program.id.into()
-        } else {
-            unreachable!()
-        }
-    }
 }
 
 #[cfg(test)]

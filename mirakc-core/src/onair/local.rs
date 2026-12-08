@@ -350,6 +350,9 @@ mod tests {
                 remote_control_key_id: 0,
                 name: Default::default(),
                 channel: EpgChannel {
+                    source: None,
+                    upstream_channel: None,
+                    upstream_type: None,
                     name: Default::default(),
                     channel_type: $channel_type,
                     channel: Default::default(),
@@ -358,6 +361,7 @@ mod tests {
                     services: Default::default(),
                     excluded_services: Default::default(),
                 },
+                alternatives: Vec::new(),
             }
         };
     }

@@ -65,7 +65,8 @@ pub(in crate::web) struct WebRecordingSchedule {
     /// The current state of the recording schedule.
     pub state: RecordingScheduleState,
     /// Metadata of the target TV program.
-    pub program: MirakurunProgram,
+    #[schema(value_type = MirakurunProgram)]
+    pub program: serde_json::Value,
     /// Recording options.
     pub options: RecordingOptions,
     /// A list of tags.
@@ -85,7 +86,7 @@ impl From<recording::RecordingSchedule> for WebRecordingSchedule {
     fn from(value: recording::RecordingSchedule) -> Self {
         WebRecordingSchedule {
             state: value.state,
-            program: value.program.clone().into(),
+            program: value.program.wire_value(),
             options: value.options,
             tags: value.tags,
             failure_reason: value.failure_reason.clone(),
@@ -196,7 +197,8 @@ pub(in crate::web) struct WebRecord {
     pub id: RecordId,
 
     /// Metadata of the TV program.
-    pub program: MirakurunProgram,
+    #[schema(value_type = MirakurunProgram)]
+    pub program: serde_json::Value,
 
     /// Metadata of the service.
     pub service: MirakurunService,
@@ -222,7 +224,7 @@ impl From<(Record, Option<u64>)> for WebRecord {
         };
         Self {
             id: record.id,
-            program: record.program.into(),
+            program: record.program.wire_value(),
             service: record.service.into(),
             tags: record.tags,
             recording: WebRecordingInfo {
@@ -496,7 +498,8 @@ pub(in crate::web) struct WebTimeshiftRecord {
     #[schema(value_type = u32)]
     pub id: TimeshiftRecordId,
     /// Metadata of the TV program.
-    pub program: MirakurunProgram,
+    #[schema(value_type = MirakurunProgram)]
+    pub program: serde_json::Value,
     #[serde(with = "ts_milliseconds")]
     #[schema(value_type = i64)]
     /// The start time of the timeshift record in UNIX time (milliseconds).
@@ -515,7 +518,7 @@ impl From<TimeshiftRecordModel> for WebTimeshiftRecord {
     fn from(model: TimeshiftRecordModel) -> Self {
         Self {
             id: model.id,
-            program: model.program.into(),
+            program: model.program.wire_value(),
             start_time: model.start_time,
             duration: model.end_time - model.start_time,
             size: model.size,
@@ -538,19 +541,21 @@ pub(crate) struct WebOnairProgram {
     /// A TV program that is now on-air.
     ///
     /// `null` when no TV program is broadcasted.
-    pub current: Option<MirakurunProgram>,
+    #[schema(value_type = Option<MirakurunProgram>)]
+    pub current: Option<serde_json::Value>,
     /// A TV program that will start next.
     ///
     /// `null` when there is no next TV program.
-    pub next: Option<MirakurunProgram>,
+    #[schema(value_type = Option<MirakurunProgram>)]
+    pub next: Option<serde_json::Value>,
 }
 
 impl From<(ServiceId, OnairProgram)> for WebOnairProgram {
     fn from((service_id, data): (ServiceId, OnairProgram)) -> Self {
         Self {
             service_id,
-            current: data.current.map(|p| p.as_ref().clone().into()),
-            next: data.next.map(|p| p.as_ref().clone().into()),
+            current: data.current.map(|p| p.wire_value()),
+            next: data.next.map(|p| p.wire_value()),
         }
     }
 }

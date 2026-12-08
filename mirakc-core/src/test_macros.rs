@@ -87,6 +87,9 @@ macro_rules! tuner_user_info {
 macro_rules! channel {
     ($name:expr, $channel_type:expr, $channel:expr) => {
         crate::epg::EpgChannel {
+            source: None,
+            upstream_channel: None,
+            upstream_type: None,
             name: $name.to_string(),
             channel_type: $channel_type,
             channel: $channel.to_string(),
@@ -113,6 +116,7 @@ macro_rules! service {
             remote_control_key_id: 0,
             name: $name.to_string(),
             channel: $channel,
+            alternatives: Vec::new(),
         }
     }};
 }

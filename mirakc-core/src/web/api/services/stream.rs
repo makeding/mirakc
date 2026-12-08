@@ -39,7 +39,7 @@ pub(in crate::web::api) async fn get<T, E, W>(
 ) -> Result<Response, Error>
 where
     T: Clone,
-    T: Call<tuner::StartStreaming>,
+    T: Call<tuner::StartStreamingAlternatives>,
     T: TriggerFactory<tuner::StopStreaming>,
     E: Call<epg::QueryService>,
     W: Spawn,
@@ -51,6 +51,7 @@ where
         &tuner_manager,
         &spawner,
         &service.channel,
+        &service.alternatives,
         service_id.sid(),
         &user,
         &filter_setting,
@@ -109,19 +110,20 @@ pub(in crate::web::api) async fn do_get_service_stream<T, W>(
     tuner_manager: &T,
     spawner: &W,
     channel: &EpgChannel,
+    alternatives: &[EpgChannel],
     sid: Sid,
     user: &TunerUser,
     filter_setting: &FilterSetting,
 ) -> Result<Response, Error>
 where
     T: Clone,
-    T: Call<tuner::StartStreaming>,
+    T: Call<tuner::StartStreamingAlternatives>,
     T: TriggerFactory<tuner::StopStreaming>,
     W: Spawn,
 {
-    let stream = tuner_manager
-        .call(tuner::StartStreaming {
-            channel: channel.clone(),
+    let (stream, channel) = tuner_manager
+        .call(tuner::StartStreamingAlternatives {
+            channels: std::iter::once(channel.clone()).chain(alternatives.iter().cloned()).collect(),
             user: user.clone(),
             stream_id: None,
         })
@@ -136,7 +138,7 @@ where
         config,
         user,
         filter_setting,
-        channel,
+        &channel,
         sid,
         stream.is_decoded(),
     )?;

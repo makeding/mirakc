@@ -64,6 +64,7 @@ pub struct Broadcaster {
     last_received: Instant,
     stream_bound: bool,
     rebuild_mode: bool,
+    logo_chunks: Option<mpsc::Sender<Bytes>>,
 }
 
 impl Broadcaster {
@@ -81,6 +82,7 @@ impl Broadcaster {
             last_received: Instant::now(),
             stream_bound: false,
             rebuild_mode: crate::timeshift::is_rebuild_mode(),
+            logo_chunks: None,
         }
     }
 
@@ -123,6 +125,9 @@ impl Broadcaster {
     }
 
     fn broadcast(&mut self, chunk: Bytes) {
+        if let Some(collector) = &self.logo_chunks {
+            let _ = collector.try_send(chunk.clone());
+        }
         let chunk_size = chunk.len();
         let active_subscribers = self
             .subscribers
@@ -284,6 +289,24 @@ impl Handler<Unsubscribe> for Broadcaster {
 }
 
 // broadcast
+
+#[derive(Message)]
+pub struct StartLogoCollector(pub std::path::PathBuf);
+
+#[async_trait]
+impl Handler<StartLogoCollector> for Broadcaster {
+    async fn handle(&mut self, msg: StartLogoCollector, ctx: &mut Context<Self>) {
+        if self.logo_chunks.is_none() {
+            let (sender, receiver) = mpsc::channel(32);
+            self.logo_chunks = Some(sender);
+            ctx.spawn_task(async move {
+                if let Err(err) = crate::broadcast_logos::collect(msg.0, receiver).await {
+                    tracing::warn!(%err, "Failed to collect broadcast logos");
+                }
+            });
+        }
+    }
+}
 
 #[derive(Message)]
 #[reply()]

@@ -18,6 +18,8 @@ impl Call<QueryChannel> for EpgStub {
             Ok(Err(Error::ChannelNotFound))
         } else {
             Ok(Ok(EpgChannel {
+                source: None,
+                upstream_channel: None,
                 name: "test".to_string(),
                 channel_type: msg.channel_type,
                 channel: msg.channel.clone(),
@@ -41,6 +43,9 @@ impl Call<QueryServices> for EpgStub {
                 remote_control_key_id: 0,
                 name: "test".to_string(),
                 channel: EpgChannel {
+                    source: None,
+                    upstream_channel: None,
+                    upstream_type: None,
                     name: "test".to_string(),
                     channel_type: ChannelType::GR,
                     channel: "ch".to_string(),
@@ -49,6 +54,7 @@ impl Call<QueryServices> for EpgStub {
                     services: Vec::new(),
                     excluded_services: Vec::new(),
                 },
+                alternatives: Vec::new(),
             },
         }))
     }
@@ -72,6 +78,9 @@ impl Call<QueryService> for EpgStub {
                     remote_control_key_id: 0,
                     name: "test".to_string(),
                     channel: EpgChannel {
+                        source: None,
+                        upstream_channel: None,
+                        upstream_type: None,
                         name: "test".to_string(),
                         channel_type: ChannelType::GR,
                         channel: channel.to_string(),
@@ -80,6 +89,7 @@ impl Call<QueryService> for EpgStub {
                         services: Vec::new(),
                         excluded_services: Vec::new(),
                     },
+                    alternatives: Vec::new(),
                 }))
             }
         }
@@ -97,6 +107,21 @@ impl Call<QueryClock> for EpgStub {
                 time: 0,
             })),
         }
+    }
+}
+
+#[async_trait]
+impl Call<QueryProgramWindow> for EpgStub {
+    async fn call(&self, msg: QueryProgramWindow) -> actlet::Result<<QueryProgramWindow as Message>::Reply> {
+        let mut result = Vec::new();
+        for id in msg.service_ids {
+            let service = self.call(QueryService { service_id: id }).await?;
+            if let Ok(service) = service {
+                let programs = self.call(QueryPrograms { service_id: id }).await?;
+                result.push((id, service.name.clone(), programs.values().cloned().collect()));
+            }
+        }
+        Ok(result)
     }
 }
 

@@ -2,6 +2,9 @@ mod clock_synchronizer;
 mod eit_feeder;
 mod job;
 mod models;
+mod remote_programs;
+mod remote_services;
+pub(crate) mod remote_logos;
 mod service_scanner;
 
 #[cfg(test)]
@@ -49,10 +52,13 @@ pub struct Epg<T> {
     tuner_manager: T,
 
     services: Arc<IndexMap<ServiceId, EpgService>>, // keeps insertion order
+    remote_services: IndexMap<String, Vec<EpgService>>,
     clocks: Arc<HashMap<ServiceId, Clock>>,
     // Allocate EpgSchedule in the heap in order to avoid stack overflow in
     // serialization using serde_json.
     schedules: HashMap<ServiceId, Box<EpgSchedule>>,
+    remote_programs: remote_programs::RemotePrograms,
+    merged_programs_cache: IndexMap<ServiceId, Arc<IndexMap<Eid, EpgProgram>>>,
 
     service_updated: EmitterRegistry<ServicesUpdated>,
     clocks_updated: EmitterRegistry<ClocksUpdated>,
@@ -65,11 +71,110 @@ impl<T> Epg<T> {
             config,
             tuner_manager,
             services: Default::default(),
+            remote_services: Default::default(),
             clocks: Default::default(),
             schedules: Default::default(),
+            remote_programs: Default::default(),
+            merged_programs_cache: Default::default(),
             service_updated: Default::default(),
             clocks_updated: Default::default(),
             programs_updated: Default::default(),
+        }
+    }
+
+    fn merged_programs(&mut self, service_id: ServiceId) -> Arc<IndexMap<Eid, EpgProgram>> {
+        if let Some(programs) = self.merged_programs_cache.shift_remove(&service_id) {
+            self.merged_programs_cache.insert(service_id, Arc::clone(&programs));
+            return programs;
+        }
+        let mut merged = self.schedules.get(&service_id)
+            .map(|schedule| (*schedule.programs).clone())
+            .unwrap_or_default();
+        for source in self.config.remote_sources.iter().rev() {
+            if let Some(programs) = self.remote_programs.sources.get(&source.id)
+                .and_then(|services| services.get(&service_id)) {
+                for value in programs {
+                    let value = serde_json::from_str(value).expect("stored remote programme JSON must be valid");
+                    let mut remote = EpgProgram::from_remote(value)
+                        .expect("stored remote programme must be valid");
+                    if let Some(local) = merged.get(&remote.eid()) {
+                        remote.video = local.video.clone();
+                        remote.audios = local.audios.clone();
+                        remote.series = local.series.clone();
+                        remote.event_group = local.event_group.clone();
+                    }
+                    merged.insert(remote.eid(), remote);
+                }
+            }
+        }
+        merged.sort_by(|_, a, _, b| a.start_at.cmp(&b.start_at));
+        let merged = Arc::new(merged);
+        if self.merged_programs_cache.len() == 8 {
+            self.merged_programs_cache.shift_remove_index(0);
+        }
+        self.merged_programs_cache.insert(service_id, Arc::clone(&merged));
+        merged
+    }
+
+    fn window_programs(&mut self, service_id: ServiceId, now: i64) -> Vec<EpgProgram> {
+        let local = self.schedules.get(&service_id).map(|schedule| &*schedule.programs);
+        let mut events = IndexMap::new();
+        if let Some(programs) = local {
+            for program in programs.values() {
+                events.insert(program.eid(), (program.start_at.map(|time| time.timestamp_millis()),
+                    program.duration.map(|duration| duration.num_milliseconds()), None));
+            }
+        }
+        for source in self.config.remote_sources.iter().rev() {
+            if let Some(programs) = self.remote_programs.sources.get(&source.id).and_then(|v| v.get(&service_id)) {
+                let indexes = self.remote_programs.indexes.entry(source.id.clone()).or_default();
+                let indexes = indexes.entry(service_id).or_insert_with(|| programs.iter().map(|program|
+                    serde_json::from_str::<remote_programs::ProgramIndex>(program)
+                        .expect("stored remote programme must be valid")).collect());
+                for (index, program) in indexes.iter().enumerate() {
+                    events.insert(program.id.eid(), (program.start_at, program.duration, Some((source.id.clone(), index))));
+                }
+            }
+        }
+        let mut events: Vec<_> = events.into_iter().filter(|(_, (start, duration, _))| {
+            start.is_some_and(|start| start > now || duration.is_some_and(|duration| start + duration > now))
+        }).collect();
+        events.sort_by_key(|(_, (start, _, _))| *start);
+        events.into_iter().take(3).map(|(eid, (_, _, remote))| {
+            if let Some((source, index)) = remote {
+                let raw = &self.remote_programs.sources[&source][&service_id][index];
+                let value = serde_json::from_str(raw).expect("stored remote programme JSON must be valid");
+                let mut program = EpgProgram::from_remote(value).expect("stored remote programme must be valid");
+                if let Some(local) = local.and_then(|programs| programs.get(&eid)) {
+                    program.video = local.video.clone();
+                    program.audios = local.audios.clone();
+                    program.series = local.series.clone();
+                    program.event_group = local.event_group.clone();
+                }
+                program
+            } else {
+                local.unwrap()[&eid].clone()
+            }
+        }).collect()
+    }
+
+    fn merge_remote_services(&self, services: &mut IndexMap<ServiceId, EpgService>) {
+        for service in services.values_mut() {
+            service.alternatives.clear();
+        }
+        for source in self.config.remote_sources.iter().filter(|source| source.tuner_enabled) {
+            if let Some(remote) = self.remote_services.get(&source.id) {
+                for candidate in remote {
+                    if let Some(local) = services.get_mut(&candidate.id) {
+                        if local.channel.stream_format == candidate.channel.stream_format
+                            && local.channel != candidate.channel && !local.alternatives.contains(&candidate.channel) {
+                            local.alternatives.push(candidate.channel.clone());
+                        }
+                    } else {
+                        services.insert(candidate.id, candidate.clone());
+                    }
+                }
+            }
         }
     }
 
@@ -101,6 +206,7 @@ impl<T> Epg<T> {
             }
         }
 
+        self.merge_remote_services(&mut services);
         self.services = Arc::new(services);
 
         let msg = ServicesUpdated {
@@ -175,6 +281,7 @@ impl<T> Epg<T> {
             None => 0,
         };
 
+        self.merged_programs_cache.shift_remove(&service_id);
         let service = self.services.get(&service_id).expect("Service must exist");
 
         if num_programs > 0 {
@@ -202,7 +309,9 @@ impl<T> Epg<T> {
             let services: Vec<(ServiceId, EpgService)> = serde_json::from_reader(reader)?;
             // Drop a service if the channel of the service has been changed.
             let iter = services.into_iter().filter(|(_, service)| {
-                let not_changed = channels.iter().any(|ch| ch == &service.channel);
+                let not_changed = channels.iter().any(|ch| ch == &service.channel)
+                    || service.channel.source.as_ref().is_some_and(|id|
+                        self.config.remote_sources.iter().any(|source| source.id == *id && source.tuner_enabled));
                 if !not_changed {
                     // if changed
                     tracing::debug!(
@@ -213,6 +322,18 @@ impl<T> Epg<T> {
                 not_changed
             });
             self.services = Arc::new(IndexMap::from_iter(iter));
+            for service in self.services.values() {
+                for channel in std::iter::once(&service.channel).chain(service.alternatives.iter()) {
+                    if let Some(id) = &channel.source {
+                        if self.config.remote_sources.iter().any(|source| source.id == *id && source.tuner_enabled) {
+                            let mut candidate = service.clone();
+                            candidate.channel = channel.clone();
+                            candidate.alternatives.clear();
+                            self.remote_services.entry(id.clone()).or_default().push(candidate);
+                        }
+                    }
+                }
+            }
             tracing::info!(services.len = self.services.len(), "Loaded services");
         }
         Ok(())
@@ -342,7 +463,55 @@ where
         if let Err(err) = self.load_schedules() {
             tracing::warn!(%err, "Failed to load schedules");
         }
+        if let Some(cache_dir) = &self.config.epg.cache_dir {
+            let path = cache_dir.join("remote-programs.json");
+            if path.exists() {
+                match File::open(path).map(BufReader::new).map_err(Error::from)
+                    .and_then(|reader| serde_json::from_reader(reader).map_err(Error::from)) {
+                    Ok(programs) => self.remote_programs = programs,
+                    Err(err) => tracing::warn!(%err, "Failed to load remote programmes"),
+                }
+            }
+        }
         self.collect_programs();
+
+        let sources = self.config.remote_sources.clone();
+        let logo_config = self.config.clone();
+        let epg = ctx.address().clone();
+        ctx.spawn_task(async move {
+            let client = reqwest::Client::new();
+            loop {
+                for source in &sources {
+                    if source.tuner_enabled {
+                        match remote_services::fetch(&client, &source.url, &source.id, source.stream_format).await {
+                            Ok(services) => { let _ = epg.emit(UpdateRemoteServices { source: source.id.clone(), services }).await; }
+                            Err(err) => tracing::warn!(source = %source.id, %err, "Failed to fetch remote services"),
+                        }
+                    }
+                    if let Ok(services) = epg.call(QueryServices).await {
+                        for (&service, info) in services.iter() {
+                            if remote_logos::path(&logo_config, service, info.logo_id).is_none() {
+                                if let Some(cache_dir) = &logo_config.epg.cache_dir {
+                                    if let Err(err) = remote_logos::import(&client, &source.url, cache_dir, service).await {
+                                        tracing::warn!(source = %source.id, %service, %err, "Failed to fetch remote logo");
+                                    }
+                                }
+                            }
+                            match remote_programs::fetch_service(&client, &source.url, service).await {
+                                Ok(programs) => {
+                                    let _ = epg.emit(UpdateRemotePrograms {
+                                        source: source.id.clone(), service_id: service, programs,
+                                    }).await;
+                                }
+                                Err(err) => tracing::warn!(source = %source.id, %service, %err, "Failed to fetch remote programmes"),
+                            }
+                        }
+                    }
+                }
+                let _ = epg.emit(SaveRemotePrograms).await;
+                tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+            }
+        });
 
         let eit_feeder = ctx
             .spawn_actor(EitFeeder::new(
@@ -371,6 +540,74 @@ where
     }
 }
 
+#[derive(Message)]
+pub struct UpdateRemoteServices {
+    pub source: String,
+    pub services: Vec<EpgService>,
+}
+
+#[async_trait]
+impl<T> Handler<UpdateRemoteServices> for Epg<T>
+where
+    T: Clone + Send + Sync + 'static,
+    T: Call<StartStreaming>,
+    T: TriggerFactory<StopStreaming>,
+{
+    async fn handle(&mut self, msg: UpdateRemoteServices, _ctx: &mut Context<Self>) {
+        self.remote_services.insert(msg.source, msg.services);
+        let mut services: IndexMap<_, _> = self.services.iter()
+            .filter(|(_, service)| service.channel.source.is_none()
+                || self.config.channels.iter().any(|channel| EpgChannel::from(channel.clone()) == service.channel))
+            .map(|(id, service)| (*id, service.clone()))
+            .collect();
+        self.merge_remote_services(&mut services);
+        self.services = Arc::new(services);
+        self.service_updated.emit(ServicesUpdated { services: self.services.clone() }).await;
+        self.save_services();
+    }
+}
+
+#[derive(Message)]
+pub struct UpdateRemotePrograms {
+    pub source: String,
+    pub service_id: ServiceId,
+    pub programs: Vec<String>,
+}
+
+#[async_trait]
+impl<T> Handler<UpdateRemotePrograms> for Epg<T>
+where
+    T: Clone + Send + Sync + 'static,
+    T: Call<StartStreaming>,
+    T: TriggerFactory<StopStreaming>,
+{
+    async fn handle(&mut self, msg: UpdateRemotePrograms, _ctx: &mut Context<Self>) {
+        if self.remote_programs.replace_service(msg.source, msg.service_id, msg.programs) {
+            self.merged_programs_cache.shift_remove(&msg.service_id);
+            self.programs_updated.emit(ProgramsUpdated { service_id: msg.service_id }).await;
+        }
+    }
+}
+
+#[derive(Message)]
+pub struct SaveRemotePrograms;
+
+#[async_trait]
+impl<T> Handler<SaveRemotePrograms> for Epg<T>
+where
+    T: Clone + Send + Sync + 'static,
+    T: Call<StartStreaming>,
+    T: TriggerFactory<StopStreaming>,
+{
+    async fn handle(&mut self, _msg: SaveRemotePrograms, _ctx: &mut Context<Self>) {
+        if let Some(cache_dir) = &self.config.epg.cache_dir {
+            let programs = self.remote_programs.clone();
+            let path = cache_dir.join("remote-programs.json");
+            tokio::task::spawn_blocking(move || file_util::save_json(programs, path));
+        }
+    }
+}
+
 // query channels
 
 #[derive(Message)]
@@ -390,7 +627,7 @@ where
         _ctx: &mut Context<Self>,
     ) -> <QueryChannels as Message>::Reply {
         tracing::debug!(msg.name = "QueryChannels");
-        self.config
+        let mut channels: Vec<MirakurunChannel> = self.config
             .channels
             .iter()
             .map(|config| MirakurunChannel {
@@ -408,7 +645,26 @@ where
                     .map(|sv| sv.into())
                     .collect(),
             })
-            .collect()
+            .collect();
+        for service in self.services.values() {
+            for channel in std::iter::once(&service.channel).chain(service.alternatives.iter()) {
+                if channel.source.is_none() { continue; }
+                if let Some(existing) = channels.iter_mut().find(|item|
+                    item.channel_type == channel.channel_type && item.channel == channel.channel) {
+                    if !existing.services.iter().any(|item| item.id == service.id) {
+                        existing.services.push(service.clone().into());
+                    }
+                } else {
+                    channels.push(MirakurunChannel {
+                        channel_type: channel.channel_type,
+                        channel: channel.channel.clone(),
+                        name: channel.name.clone(),
+                        services: vec![service.clone().into()],
+                    });
+                }
+            }
+        }
+        channels
     }
 }
 
@@ -444,6 +700,10 @@ where
             .find(|config| config.channel_type == msg.channel_type && config.channel == msg.channel)
             .cloned()
             .map(EpgChannel::from)
+            .or_else(|| self.services.values()
+                .flat_map(|service| std::iter::once(&service.channel).chain(service.alternatives.iter()))
+                .find(|channel| channel.channel_type == msg.channel_type && channel.channel == msg.channel)
+                .cloned())
             .ok_or(Error::ChannelNotFound)
     }
 }
@@ -530,6 +790,28 @@ where
 // query programs
 
 #[derive(Message)]
+#[reply(Vec<(ServiceId, String, Vec<EpgProgram>)>)]
+pub struct QueryProgramWindow {
+    pub service_ids: Vec<ServiceId>,
+}
+
+#[async_trait]
+impl<T> Handler<QueryProgramWindow> for Epg<T>
+where
+    T: Clone + Send + Sync + 'static,
+    T: Call<StartStreaming>,
+    T: TriggerFactory<StopStreaming>,
+{
+    async fn handle(&mut self, msg: QueryProgramWindow, _ctx: &mut Context<Self>) -> <QueryProgramWindow as Message>::Reply {
+        let now = Jst::now().timestamp_millis();
+        msg.service_ids.into_iter().filter_map(|id| {
+            let name = self.services.get(&id)?.name.clone();
+            Some((id, name, self.window_programs(id, now)))
+        }).collect()
+    }
+}
+
+#[derive(Message)]
 #[reply(Arc<IndexMap<Eid, EpgProgram>>)]
 pub struct QueryPrograms {
     pub service_id: ServiceId,
@@ -548,10 +830,7 @@ where
         _ctx: &mut Context<Self>,
     ) -> <QueryPrograms as Message>::Reply {
         tracing::debug!(msg.name = "QueryPrograms", %msg.service_id);
-        self.schedules
-            .get(&msg.service_id)
-            .map(|sched| sched.programs.clone())
-            .unwrap_or_default()
+        self.merged_programs(msg.service_id)
     }
 }
 
@@ -577,12 +856,7 @@ where
     ) -> <QueryProgram as Message>::Reply {
         tracing::debug!(msg.name = "QueryProgram", %msg.program_id);
         let (service_id, eid) = msg.program_id.into();
-        let schedule = self
-            .schedules
-            .get(&service_id)
-            .ok_or(Error::ProgramNotFound)?;
-        schedule
-            .programs
+        self.merged_programs(service_id)
             .get(&eid)
             .cloned()
             .ok_or(Error::ProgramNotFound)
@@ -763,7 +1037,9 @@ where
                 // when the number of messages to be sent is larger than the capacity
                 // of the emitter's channel.  See the issue #705 for example.
                 let task = {
-                    let service_ids = self.schedules.keys().cloned().collect_vec();
+                    let service_ids = self.schedules.keys().copied()
+                        .chain(self.remote_programs.sources.values().flat_map(|services| services.keys().copied()))
+                        .unique().collect_vec();
                     let emitter = emitter.clone();
                     async move {
                         for service_id in service_ids.into_iter() {
@@ -1040,6 +1316,12 @@ impl From<EitSection> for EpgSection {
 
 #[derive(Clone, Debug, PartialEq, Deserialize, Serialize)]
 pub struct EpgChannel {
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub upstream_channel: Option<String>,
+    #[serde(default)]
+    pub upstream_type: Option<String>,
     pub name: String,
     #[serde(rename = "type")]
     pub channel_type: ChannelType,
@@ -1061,6 +1343,9 @@ impl fmt::Display for EpgChannel {
 impl From<ChannelConfig> for EpgChannel {
     fn from(config: ChannelConfig) -> Self {
         EpgChannel {
+            source: config.source,
+            upstream_channel: config.upstream_channel,
+            upstream_type: config.upstream_type,
             name: config.name,
             channel_type: config.channel_type,
             channel: config.channel,
@@ -1084,6 +1369,8 @@ pub struct EpgService {
     pub remote_control_key_id: u16,
     pub name: String,
     pub channel: EpgChannel,
+    #[serde(default)]
+    pub alternatives: Vec<EpgChannel>,
 }
 
 impl EpgService {
@@ -1123,6 +1410,9 @@ pub struct EpgProgram {
     pub genres: Option<Vec<EpgGenre>>,
     pub series: Option<SeriesDescriptor>,
     pub event_group: Option<EventGroupDescriptor>,
+    /// Complete upstream JSON retained for lossless Mirakurun API responses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_json: Option<serde_json::Value>,
 }
 
 impl EpgProgram {
@@ -1140,6 +1430,31 @@ impl EpgProgram {
             genres: None,
             series: None,
             event_group: None,
+            remote_json: None,
+        }
+    }
+
+    /// Project upstream programme identity and scheduling fields for local
+    /// consumers while retaining every upstream field in the wire payload.
+    pub fn from_remote(value: serde_json::Value) -> Result<Self, serde_json::Error> {
+        let remote: MirakurunProgram = serde_json::from_value(value.clone())?;
+        let mut program = Self::new(remote.id);
+        program.start_at = remote.start_at;
+        program.duration = remote.duration;
+        program.scrambled = !remote.is_free;
+        program.name = remote.name;
+        program.description = remote.description;
+        program.extended = remote.extended;
+        program.genres = remote.genres;
+        program.remote_json = Some(value);
+        Ok(program)
+    }
+
+    pub fn wire_value(&self) -> serde_json::Value {
+        match &self.remote_json {
+            Some(value) => value.clone(),
+            None => serde_json::to_value(MirakurunProgram::from(self.clone()))
+                .expect("programme serialization must succeed"),
         }
     }
 

@@ -43,12 +43,15 @@ where
     async fn feed_eit_sections(&self, ctx: &Context<Self>) -> Result<(), Error> {
         let services = self.epg.call(QueryServices).await?;
 
-        let mut map: HashMap<String, EpgChannel> = HashMap::new();
+        let mut map: HashMap<(Option<String>, ChannelType, String), EpgChannel> = HashMap::new();
         for sv in services.values() {
-            let chid = format!("{}/{}", sv.channel.channel_type, sv.channel.channel);
+            let chid = (sv.channel.source.clone(), sv.channel.channel_type, sv.channel.channel.clone());
             map.entry(chid)
                 .and_modify(|ch| ch.services.push(sv.sid()))
                 .or_insert(EpgChannel {
+                    source: sv.channel.source.clone(),
+                    upstream_channel: sv.channel.upstream_channel.clone(),
+                    upstream_type: sv.channel.upstream_type.clone(),
                     name: sv.channel.name.clone(),
                     channel_type: sv.channel.channel_type,
                     channel: sv.channel.channel.clone(),

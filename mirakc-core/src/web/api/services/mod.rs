@@ -28,7 +28,7 @@ where
         .cloned()
         .map(MirakurunService::from)
         .map(|mut service| {
-            service.check_logo_existence(&config.resource);
+            service.check_logo_existence(&config);
             service
         })
         .collect::<Vec<MirakurunService>>()
@@ -63,7 +63,7 @@ where
         .await?
         .map(MirakurunService::from)
         .map(|mut service| {
-            service.check_logo_existence(&config.resource);
+            service.check_logo_existence(&config);
             Json(service)
         })
 }
@@ -94,10 +94,10 @@ where
     E: Call<epg::QueryService>,
 {
     // First, check the existence of the service.
-    let _service = epg.call(epg::QueryService { service_id }).await??;
+    let service = epg.call(epg::QueryService { service_id }).await??;
 
-    // Then, lookup config.resource.logos.
-    match config.resource.logos.get(&service_id) {
+    // Explicit local images take priority over imported remote logos.
+    match crate::epg::remote_logos::path(&config, service_id, service.logo_id) {
         Some(path) => {
             Ok(Response::builder()
                 // TODO: The type should be specified in config.yml.
@@ -127,7 +127,7 @@ where
 pub(super) async fn programs<E>(
     State(EpgExtractor(epg)): State<EpgExtractor<E>>,
     Path(service_id): Path<ServiceId>,
-) -> Result<Json<Vec<MirakurunProgram>>, Error>
+) -> Result<Json<Vec<serde_json::Value>>, Error>
 where
     E: Call<epg::QueryPrograms>,
     E: Call<epg::QueryService>,
@@ -137,8 +137,7 @@ where
         .call(epg::QueryPrograms { service_id })
         .await?
         .values()
-        .cloned()
-        .map(MirakurunProgram::from)
+        .map(|program| program.wire_value())
         .collect_vec();
     Ok(programs.into())
 }

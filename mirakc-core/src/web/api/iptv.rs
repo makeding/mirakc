@@ -83,7 +83,7 @@ where
                     }
                 }
                 write!(buf, r#"#EXTINF:-1 tvg-id="{id}""#)?;
-                if config.resource.logos.contains_key(&id) {
+                if crate::epg::remote_logos::path(config, id, sv.logo_id).is_some() {
                     write!(buf, r#" tvg-logo="{logo_url}""#)?;
                 }
                 write!(
@@ -95,7 +95,7 @@ where
             0x02 | 0xA2 | 0xA6 => {
                 // audio
                 write!(buf, r#"#EXTINF:-1 tvg-id="{id}""#)?;
-                if config.resource.logos.contains_key(&id) {
+                if crate::epg::remote_logos::path(config, id, sv.logo_id).is_some() {
                     write!(buf, r#" tvg-logo="{logo_url}""#)?;
                 }
                 write!(
@@ -202,7 +202,7 @@ where
             r#"<display-name lang="ja">{}</display-name>"#,
             escape(&sv.name)
         )?;
-        if config.resource.logos.contains_key(&id) {
+        if crate::epg::remote_logos::path(config, id, sv.logo_id).is_some() {
             write!(buf, r#"<icon src="{logo_url}" />"#)?;
         }
         write!(buf, r#"</channel>"#)?;

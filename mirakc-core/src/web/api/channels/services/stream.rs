@@ -39,7 +39,7 @@ pub(in crate::web::api) async fn get<T, E, W>(
 ) -> Result<Response, Error>
 where
     T: Clone,
-    T: Call<tuner::StartStreaming>,
+    T: Call<tuner::StartStreamingAlternatives>,
     T: TriggerFactory<tuner::StopStreaming>,
     E: Call<epg::QueryChannel>,
     W: Spawn,
@@ -56,6 +56,7 @@ where
         &tuner_manager,
         &spawner,
         &channel,
+        &[],
         path.sid,
         &user,
         &filter_setting,

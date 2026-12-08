@@ -51,6 +51,7 @@ where
     T: Call<crate::tuner::QueryTuner>,
     T: Call<crate::tuner::QueryTuners>,
     T: Call<crate::tuner::StartStreaming>,
+    T: Call<crate::tuner::StartStreamingAlternatives>,
     T: TriggerFactory<crate::tuner::StopStreaming>,
     E: Clone + Send + Sync + 'static,
     E: Call<crate::epg::QueryChannel>,
@@ -58,6 +59,7 @@ where
     E: Call<crate::epg::QueryClock>,
     E: Call<crate::epg::QueryProgram>,
     E: Call<crate::epg::QueryPrograms>,
+    E: Call<crate::epg::QueryProgramWindow>,
     E: Call<crate::epg::QueryService>,
     E: Call<crate::epg::QueryServices>,
     R: Clone + Send + Sync + 'static,
@@ -119,6 +121,7 @@ where
             routing::get(services::stream::get).head(services::stream::head),
         )
         .route("/programs", routing::get(programs::list))
+        .route("/programs/window", routing::post(programs::window))
         .route("/programs/{id}", routing::get(programs::get))
         .route(
             "/programs/{id}/stream",

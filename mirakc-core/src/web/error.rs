@@ -41,7 +41,7 @@ impl IntoResponse for Error {
     fn into_response(self) -> axum::response::Response {
         match self {
             Error::StreamingTimedOut => error_response!(StatusCode::REQUEST_TIMEOUT),
-            Error::TunerUnavailable => error_response!(StatusCode::NOT_FOUND),
+            Error::TunerUnavailable => error_response!(StatusCode::SERVICE_UNAVAILABLE),
             Error::TunerNotFound => error_response!(StatusCode::NOT_FOUND),
             Error::ChannelNotFound => error_response!(StatusCode::NOT_FOUND),
             Error::ServiceNotFound => error_response!(StatusCode::NOT_FOUND),

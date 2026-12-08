@@ -71,7 +71,11 @@ impl<T> TimeshiftRecorder<T> {
             logo_id: 0,
             remote_control_key_id: 0,
             name: "".to_string(),
+            alternatives: vec![],
             channel: EpgChannel {
+                source: None,
+                upstream_channel: None,
+                upstream_type: None,
                 name: "".to_string(),
                 channel_type: ChannelType::GR,
                 channel: "".to_string(),

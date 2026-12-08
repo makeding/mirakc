@@ -12,7 +12,7 @@ use serde::Serialize;
 use smol_str::SmolStr;
 use utoipa::ToSchema;
 
-use crate::config::ResourceConfig;
+use crate::config::Config;
 use crate::epg::AudioComponentDescriptor;
 use crate::epg::ComponentDescriptor;
 use crate::epg::EpgChannel;
@@ -517,9 +517,9 @@ pub struct MirakurunService {
 }
 
 impl MirakurunService {
-    pub fn check_logo_existence(&mut self, config: &ResourceConfig) {
+    pub fn check_logo_existence(&mut self, config: &Config) {
         let id = ServiceId::new(self.network_id, self.service_id);
-        self.has_logo_data = config.logos.contains_key(&id)
+        self.has_logo_data = crate::epg::remote_logos::path(config, id, self.logo_id).is_some()
     }
 }
 

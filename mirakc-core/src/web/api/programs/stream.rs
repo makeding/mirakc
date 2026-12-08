@@ -56,7 +56,7 @@ pub(in crate::web::api) async fn get<T, E, O, W>(
 ) -> Result<Response, Error>
 where
     T: Clone,
-    T: Call<tuner::StartStreaming>,
+    T: Call<tuner::StartStreamingAlternatives>,
     T: TriggerFactory<tuner::StopStreaming>,
     E: Clone + Send + Sync + 'static,
     E: Call<epg::QueryProgram>,
@@ -68,25 +68,22 @@ where
 {
     let service_id = program_id.into();
     let program = epg.call(epg::QueryProgram { program_id }).await??;
-    let service = epg.call(epg::QueryService { service_id }).await??;
+    let mut service = epg.call(epg::QueryService { service_id }).await??;
+    let (stream, channel) = tuner_manager
+        .call(tuner::StartStreamingAlternatives {
+            channels: std::iter::once(service.channel.clone()).chain(service.alternatives.iter().cloned()).collect(),
+            user: user.clone(),
+            stream_id: None,
+        })
+        .await??;
+    let msg = tuner::StopStreaming { id: stream.id() };
+    let stream_stop_trigger = tuner_manager.trigger(msg);
+    service.channel = channel;
     let clock = if service.channel.stream_format == crate::config::StreamFormat::Ts {
         Some(epg.call(epg::QueryClock { service_id }).await??)
     } else {
         None
     };
-
-    let stream = tuner_manager
-        .call(tuner::StartStreaming {
-            channel: service.channel.clone(),
-            user: user.clone(),
-            stream_id: None,
-        })
-        .await??;
-
-    // stream_stop_trigger must be created here in order to stop streaming when
-    // an error occurs.
-    let msg = tuner::StopStreaming { id: stream.id() };
-    let stream_stop_trigger = tuner_manager.trigger(msg);
 
     let (filters, content_type, seekable) = build_filters(
         &config,

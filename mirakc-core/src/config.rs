@@ -129,6 +129,8 @@ fn normalize(config_path: &Path, mut config: Config, server: bool) -> Arc<Config
 #[cfg_attr(test, derive(Debug))]
 pub struct Config {
     #[serde(default)]
+    pub remote_sources: Vec<RemoteSourceConfig>,
+    #[serde(default)]
     pub epg: EpgConfig,
     #[serde(default)]
     pub server: ServerConfig,
@@ -153,6 +155,30 @@ pub struct Config {
     pub onair_program_trackers: IndexMap<String, OnairProgramTrackerConfig>,
     #[serde(default)]
     pub resource: ResourceConfig,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+#[serde(deny_unknown_fields)]
+pub struct RemoteSourceConfig {
+    pub id: String,
+    pub url: Url,
+    pub decoded: bool,
+    #[serde(default)]
+    pub stream_format: StreamFormat,
+    #[serde(default)]
+    pub tuner_enabled: bool,
+    #[serde(default)]
+    pub limits: RemoteTunerLimits,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+#[serde(deny_unknown_fields)]
+pub struct RemoteTunerLimits {
+    pub gr: Option<usize>,
+    pub bs_cs: Option<usize>,
+    pub bs4k: Option<usize>,
 }
 
 impl Config {
@@ -237,6 +263,29 @@ impl Config {
     }
 
     fn validate_only_for_server(&self) {
+        let mut source_ids = HashSet::new();
+        for source in &self.remote_sources {
+            validate!(!source.id.is_empty() && source_ids.insert(&source.id),
+                "config.remote-sources: source IDs must be non-empty and unique");
+            validate!(!source.url.cannot_be_a_base() && matches!(source.url.scheme(), "http" | "https"),
+                "config.remote-sources: URL must be HTTP or HTTPS");
+        }
+        for tuner in &self.tuners {
+            if let Some(id) = &tuner.source {
+                validate!(self.remote_sources.iter().any(|source| &source.id == id),
+                    "config.tuners: unknown remote source {id}");
+            }
+        }
+        for channel in &self.channels {
+            if let Some(id) = &channel.source {
+                validate!(self.remote_sources.iter().any(|source| &source.id == id),
+                    "config.channels: unknown remote source {id}");
+                validate!(channel.upstream_channel.as_ref().is_some_and(|name| !name.is_empty()),
+                    "config.channels: remote channel requires upstream-channel");
+                validate!(channel.upstream_type.as_ref().is_some_and(|name| !name.is_empty()),
+                    "config.channels: remote channel requires upstream-type");
+            }
+        }
         self.epg.validate();
         self.server.validate();
         self.channels
@@ -512,6 +561,12 @@ impl MountConfig {
 #[serde(rename_all = "kebab-case")]
 #[serde(deny_unknown_fields)]
 pub struct ChannelConfig {
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub upstream_channel: Option<String>,
+    #[serde(default)]
+    pub upstream_type: Option<String>,
     pub name: String,
     #[serde(rename = "type")]
     pub channel_type: ChannelType,
@@ -592,7 +647,7 @@ impl ChannelConfig {
 
 impl PartialEq for ChannelConfig {
     fn eq(&self, other: &Self) -> bool {
-        self.channel_type == other.channel_type && self.channel == other.channel
+        self.source == other.source && self.channel_type == other.channel_type && self.channel == other.channel
     }
 }
 
@@ -600,9 +655,12 @@ impl PartialEq for ChannelConfig {
 #[serde(rename_all = "kebab-case")]
 #[serde(deny_unknown_fields)]
 pub struct TunerConfig {
+    #[serde(default)]
+    pub source: Option<String>,
     pub name: String,
     #[serde(rename = "types")]
     pub channel_types: Vec<ChannelType>,
+    #[serde(default)]
     pub command: String,
     #[serde(default = "TunerConfig::default_time_limit")]
     pub time_limit: u64,
@@ -632,14 +690,16 @@ impl TunerConfig {
             !self.channel_types.is_empty(),
             "config.tuners[{index}].types: must be a non-empty list"
         );
-        validate!(
-            !self.command.is_empty(),
-            "config.tuners[{index}].command: must be a non-empty string"
-        );
-        validate!(
-            is_valid_command(&self.command),
-            "config.tuners[{index}].command: must be a valid command"
-        );
+        if self.source.is_none() {
+            validate!(
+                !self.command.is_empty(),
+                "config.tuners[{index}].command: must be a non-empty string"
+            );
+            validate!(
+                is_valid_command(&self.command),
+                "config.tuners[{index}].command: must be a valid command"
+            );
+        }
         for (i, excluded) in self.excluded_channels.iter().enumerate() {
             excluded.validate(index, i);
         }
@@ -649,6 +709,7 @@ impl TunerConfig {
 impl Default for TunerConfig {
     fn default() -> Self {
         TunerConfig {
+            source: None,
             name: "".to_string(),
             channel_types: vec![],
             command: "".to_string(),
@@ -2261,7 +2322,10 @@ mod tests {
 
         fn channel_config() -> ChannelConfig {
             ChannelConfig {
+                source: None,
                 name: "x".to_string(),
+                upstream_channel: None,
+                upstream_type: None,
                 channel_type: ChannelType::GR,
                 channel: "y".to_string(),
                 stream_format: StreamFormat::Ts,
@@ -2354,7 +2418,10 @@ mod tests {
     fn test_channel_config_normalize() {
         fn channel_config() -> ChannelConfig {
             ChannelConfig {
+                source: None,
                 name: "ch".to_string(),
+                upstream_channel: None,
+                upstream_type: None,
                 channel_type: ChannelType::GR,
                 channel: "1".to_string(),
                 stream_format: StreamFormat::Ts,
@@ -2498,7 +2565,10 @@ mod tests {
 
     fn channel_config() -> ChannelConfig {
         ChannelConfig {
+            source: None,
             name: "test".to_string(),
+            upstream_channel: None,
+            upstream_type: None,
             channel_type: ChannelType::GR,
             channel: "test".to_string(),
             stream_format: StreamFormat::Ts,
@@ -2677,6 +2747,7 @@ mod tests {
 
     fn tuner_config() -> TunerConfig {
         TunerConfig {
+            source: None,
             name: "test".to_string(),
             channel_types: vec![ChannelType::GR],
             command: "cat /dev/null".to_string(),

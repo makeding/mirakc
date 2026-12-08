@@ -3,6 +3,7 @@
 mod test_macros;
 
 pub mod broadcaster;
+mod broadcast_logos;
 pub mod command_util;
 pub mod config;
 pub mod epg;

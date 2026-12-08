@@ -1,5 +1,34 @@
 # Configuration
 
+## Remote sources
+
+`remote-sources` identifies external Mirakurun or mirakc servers. A source is
+EPG-only unless `tuner-enabled` is true. When enabled, each tuner reported by
+the upstream is represented by one local slot with the upstream's supported
+channel types; a multi-band upstream tuner remains one shared slot. Optional
+`limits.gr`, `limits.bs-cs`, and `limits.bs4k` cap concurrent active tuner
+sessions in those groups. BS and CS share one limit; BS4K has a separate limit.
+`decoded` selects whether the upstream stream is requested decoded.
+`stream-format` selects the upstream BS4K transport (`ts` or `tlv`); GR,
+BS, CS and SKY use TS. The default BS4K transport is `ts`.
+
+```yaml
+remote-sources:
+  - id: living-room
+    url: http://receiver:40772/
+    decoded: true
+    stream-format: tlv
+    tuner-enabled: true
+    limits:
+      gr: 1
+      bs-cs: 1
+      bs4k: 1
+```
+
+Remote channel entries carry `source: living-room` and their actual
+`stream-format`; the source ID participates in tuner matching and same-channel
+reuse. No transport format is inferred solely from the broadcast band.
+
 For simplicity, mirakc uses a single YAML/TOML file for configuration.
 
 Most of properties in the configuration are optional.  You can simply omit
@@ -1322,8 +1351,9 @@ service-id = 400101
 image = "/path/to/nhk-bs.png"  # you can use any format of image
 ```
 
-mirakc does not collect logo images from TS streams at runtime.  However, you
-can find tools for that.  Or you can download logo images from somewhere.
+When an EPG cache directory is configured, mirakc collects logos from active
+local TS streams using `mirakc-arib collect-logos` and retains them in its
+`logos` subdirectory. Explicit `resource.logos` entries take precedence.
 
 Specified logo images are provided from the `/api/services/{id}/logo` endpoint.
 Endpoint URLs are specified in a M3U8 playlist provided from the

@@ -5,6 +5,7 @@ use std::sync::atomic::AtomicU32;
 use std::sync::atomic::Ordering;
 
 use actlet::prelude::*;
+use tokio::io::AsyncWriteExt;
 
 use crate::broadcaster::*;
 use crate::command_util::CommandPipeline;
@@ -86,6 +87,22 @@ struct TunerSubscription {
     decoded: bool,
 }
 
+#[derive(serde::Deserialize)]
+struct RemoteTuner {
+    index: usize,
+    name: String,
+    #[serde(rename = "types")]
+    channel_types: Vec<String>,
+    #[serde(rename = "isAvailable")]
+    is_available: bool,
+}
+
+#[derive(Message)]
+struct RemoteTunersUpdated {
+    source: String,
+    tuners: Option<Vec<RemoteTuner>>,
+}
+
 impl TunerSubscription {
     fn new(
         id: TunerSubscriptionId,
@@ -102,6 +119,23 @@ impl TunerSubscription {
 }
 
 impl TunerManager {
+    fn remote_limit_reached(&self, channel: &EpgChannel) -> bool {
+        let Some(id) = &channel.source else { return false };
+        let Some(source) = self.config.remote_sources.iter().find(|source| &source.id == id) else { return false };
+        let limit = match channel.channel_type {
+            ChannelType::GR => source.limits.gr,
+            ChannelType::BS | ChannelType::CS => source.limits.bs_cs,
+            ChannelType::BS4K => source.limits.bs4k,
+            ChannelType::SKY => None,
+        };
+        let Some(limit) = limit else { return false };
+        self.tuners.iter().filter(|tuner| {
+            tuner.source.as_ref() == Some(id) && match &tuner.activity {
+                TunerActivity::Active(session) => same_limit_group(session.channel.channel_type, channel.channel_type),
+                TunerActivity::Inactive => false,
+            }
+        }).count() >= limit
+    }
     pub fn new(config: Arc<Config>) -> Self {
         TunerManager {
             config,
@@ -118,9 +152,19 @@ impl TunerManager {
             .tuners
             .iter()
             .filter(|config| !config.disabled)
+            .filter(|config| match &config.source {
+                Some(id) => self.config.remote_sources.iter().any(|source| &source.id == id && source.tuner_enabled),
+                None => true,
+            })
             .enumerate()
             .map(|(i, config)| {
                 let mut tuner = Tuner::new(i, config);
+                if let Some(source_id) = &config.source {
+                    let source = self.config.remote_sources.iter().find(|source| &source.id == source_id)
+                        .expect("remote tuner source must exist");
+                    tuner.remote_url = Some(source.url.clone());
+                    tuner.decoded = source.decoded;
+                }
                 if let Some(name) = self
                     .config
                     .onair_program_trackers
@@ -183,7 +227,8 @@ impl TunerManager {
                 self.event_emitters
                     .emit(Event::StatusChanged(tuner.index))
                     .await;
-                return Ok(tuner.subscribe(user));
+            let filters = Self::make_filter_commands(tuner, channel, &self.config.filters.tuner_filter)?;
+            return tuner.subscribe_for(user, channel, filters, ctx).await;
             }
             tracing::error!(tuner.index, %channel, %user.info, stream.id = %stream_id, "Specified tuner is unavailable");
             return Err(Error::TunerUnavailable);
@@ -192,18 +237,19 @@ impl TunerManager {
         let found = self
             .tuners
             .iter_mut()
-            .find(|tuner| tuner.is_reserved_for(user));
+            .find(|tuner| tuner.is_reserved_for(user) && tuner.is_supported_type(channel));
         if let Some(tuner) = found {
             tracing::debug!(tuner.index, %channel, %user.info, "Use reserved tuner");
             if !tuner.is_active() {
                 let filters =
                     Self::make_filter_commands(tuner, channel, &self.config.filters.tuner_filter)?;
-                tuner.activate(channel, filters, ctx).await?;
+                tuner.activate(channel, user.priority, filters, ctx).await?;
             }
             self.event_emitters
                 .emit(Event::StatusChanged(tuner.index))
                 .await;
-            return Ok(tuner.subscribe(user));
+            let filters = Self::make_filter_commands(tuner, channel, &self.config.filters.tuner_filter)?;
+            return tuner.subscribe_for(user, channel, filters, ctx).await;
         }
 
         let found = self
@@ -216,23 +262,26 @@ impl TunerManager {
             self.event_emitters
                 .emit(Event::StatusChanged(tuner.index))
                 .await;
-            return Ok(tuner.subscribe(user));
+            let filters = Self::make_filter_commands(tuner, channel, &self.config.filters.tuner_filter)?;
+            return tuner.subscribe_for(user, channel, filters, ctx).await;
         }
 
+        let limit_reached = self.remote_limit_reached(channel);
         let found = self
             .tuners
             .iter_mut()
             .filter(|tuner| !tuner.is_excluded_for(channel))
-            .find(|tuner| tuner.is_available_for(channel));
+            .find(|tuner| !limit_reached && tuner.is_available_for(channel));
         if let Some(tuner) = found {
             tracing::debug!(tuner.index, %channel, %user.info, "Use tuner");
             let filters =
                 Self::make_filter_commands(tuner, channel, &self.config.filters.tuner_filter)?;
-            tuner.activate(channel, filters, ctx).await?;
+            tuner.activate(channel, user.priority, filters, ctx).await?;
             self.event_emitters
                 .emit(Event::StatusChanged(tuner.index))
                 .await;
-            return Ok(tuner.subscribe(user));
+            let filters = Self::make_filter_commands(tuner, channel, &self.config.filters.tuner_filter)?;
+            return tuner.subscribe_for(user, channel, filters, ctx).await;
         }
 
         // No available tuner at this point.
@@ -242,6 +291,8 @@ impl TunerManager {
             .iter_mut()
             .filter(|tuner| tuner.is_supported_type(channel))
             .filter(|tuner| !tuner.is_excluded_for(channel))
+            .filter(|tuner| !limit_reached || matches!(&tuner.activity, TunerActivity::Active(session)
+                if same_limit_group(session.channel.channel_type, channel.channel_type)))
             .filter(|tuner| tuner.can_grab(user.priority))
             .min_by(|a, b| a.priority().cmp(&b.priority()));
         if let Some(tuner) = found {
@@ -252,7 +303,7 @@ impl TunerManager {
             self.event_emitters
                 .emit(Event::StatusChanged(tuner.index))
                 .await;
-            if let Err(err) = tuner.activate(channel, filters, ctx).await {
+            if let Err(err) = tuner.activate(channel, user.priority, filters, ctx).await {
                 debug_assert!(tuner.is_available());
                 let index = tuner.index;
                 let channel_types = tuner.channel_types.clone();
@@ -264,25 +315,12 @@ impl TunerManager {
                     .await;
                 return Err(err);
             }
-            return Ok(tuner.subscribe(user));
+            let filters = Self::make_filter_commands(tuner, channel, &self.config.filters.tuner_filter)?;
+            return tuner.subscribe_for(user, channel, filters, ctx).await;
         }
 
         tracing::warn!(%channel, %user.info, %user.priority, "No tuner available");
         Err(Error::TunerUnavailable)
-    }
-
-    async fn deactivate_tuner(&mut self, id: TunerSubscriptionId) {
-        let index = id.session_id.tuner_index;
-        self.tuners[index].deactivate();
-        debug_assert!(self.tuners[index].is_available());
-        let channel_types = self.tuners[index].channel_types.clone();
-        self.event_emitters.emit(Event::StatusChanged(index)).await;
-        self.tuner_available
-            .emit(TunerAvailable {
-                index,
-                channel_types,
-            })
-            .await;
     }
 
     async fn stop_streaming(
@@ -346,12 +384,42 @@ impl TunerManager {
     }
 }
 
+fn same_limit_group(a: ChannelType, b: ChannelType) -> bool {
+    a == b || matches!((a, b), (ChannelType::BS, ChannelType::CS) | (ChannelType::CS, ChannelType::BS))
+}
+
 #[async_trait]
 impl Actor for TunerManager {
-    async fn started(&mut self, _ctx: &mut Context<Self>) {
+    async fn started(&mut self, ctx: &mut Context<Self>) {
         // It's guaranteed that no response is sent before tuners are loaded.
         tracing::debug!("Started");
         self.load_tuners();
+        for source in self.config.remote_sources.iter().filter(|source| source.tuner_enabled) {
+            let source = source.clone();
+            let addr = ctx.address().clone();
+            ctx.spawn_task(async move {
+                let client = reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(5))
+                    .build().unwrap();
+                loop {
+                    let mut url = source.url.clone();
+                    url.path_segments_mut().expect("validated remote source URL")
+                        .pop_if_empty().extend(["api", "tuners"]);
+                    let result = async {
+                        client.get(url).send().await?.error_for_status()?.json::<Vec<RemoteTuner>>().await
+                    }.await;
+                    let tuners = match result {
+                        Ok(tuners) => Some(tuners),
+                        Err(error) => {
+                            tracing::error!(source = %source.id, %error, "Failed to retrieve remote tuners");
+                            None
+                        }
+                    };
+                    addr.emit(RemoteTunersUpdated { source: source.id.clone(), tuners }).await;
+                    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+                }
+            });
+        }
     }
 
     async fn stopping(&mut self, _ctx: &mut Context<Self>) {
@@ -373,6 +441,68 @@ impl Actor for TunerManager {
 }
 
 // register emitter
+
+#[async_trait]
+impl Handler<RemoteTunersUpdated> for TunerManager {
+    async fn handle(&mut self, msg: RemoteTunersUpdated, _ctx: &mut Context<Self>) {
+        let source = self.config.remote_sources.iter().find(|source| source.id == msg.source).unwrap();
+        let previous: HashMap<usize, (bool, Vec<ChannelType>)> = self.tuners.iter()
+            .filter(|tuner| tuner.source.as_ref() == Some(&msg.source) && tuner.remote_index.is_some())
+            .map(|tuner| (tuner.index, (tuner.online, tuner.channel_types.clone())))
+            .collect();
+        for tuner in self.tuners.iter_mut().filter(|tuner| tuner.source.as_ref() == Some(&msg.source) && tuner.remote_index.is_some()) {
+            tuner.online = false;
+        }
+        if let Some(tuners) = msg.tuners {
+            for remote in tuners {
+                let mut channel_types = Vec::new();
+                for kind in &remote.channel_types {
+                    let mapped = match kind.as_str() {
+                        "GR" | "GR-ALT" => Some(ChannelType::GR),
+                        "BS" => Some(ChannelType::BS),
+                        "CS" => Some(ChannelType::CS),
+                        "BS4K" => Some(ChannelType::BS4K),
+                        "SKY" => Some(ChannelType::SKY),
+                        _ => { tracing::warn!(source = %source.id, tuner = remote.index, %kind, "Unsupported upstream channel type"); None }
+                    };
+                    if let Some(kind) = mapped && !channel_types.contains(&kind) { channel_types.push(kind); }
+                }
+                if let Some(tuner) = self.tuners.iter_mut().find(|tuner| tuner.source.as_ref() == Some(&msg.source) && tuner.remote_index == Some(remote.index)) {
+                    tuner.online = remote.is_available;
+                    tuner.channel_types = channel_types;
+                    tuner.remote_types = remote.channel_types;
+                    tuner.name = format!("{}:{}:{}", source.id, remote.index, remote.name);
+                } else {
+                    let config = TunerConfig {
+                        name: format!("{}:{}:{}", source.id, remote.index, remote.name),
+                        source: Some(source.id.clone()),
+                        channel_types,
+                        decoded: source.decoded,
+                        ..TunerConfig::default()
+                    };
+                    let mut tuner = Tuner::new(self.tuners.len(), &config);
+                    tuner.remote_url = Some(source.url.clone());
+                    tuner.remote_index = Some(remote.index);
+                    tuner.remote_types = remote.channel_types;
+                    tuner.online = remote.is_available;
+                    self.tuners.push(tuner);
+                }
+            }
+        }
+        for tuner in self.tuners.iter().filter(|tuner| tuner.source.as_ref() == Some(&msg.source) && tuner.remote_index.is_some()) {
+            let old = previous.get(&tuner.index);
+            if old != Some(&(tuner.online, tuner.channel_types.clone())) {
+                self.event_emitters.emit(Event::StatusChanged(tuner.index)).await;
+                if tuner.online && old.is_none_or(|(online, _)| !online) {
+                    self.tuner_available.emit(TunerAvailable {
+                        index: tuner.index,
+                        channel_types: tuner.channel_types.clone(),
+                    }).await;
+                }
+            }
+        }
+    }
+}
 
 #[derive(Message)]
 #[reply(usize)]
@@ -498,6 +628,32 @@ pub struct StartStreaming {
     pub stream_id: Option<TunerSubscriptionId>,
 }
 
+#[derive(Message)]
+#[reply(Result<(TunerStream, EpgChannel), Error>)]
+pub struct StartStreamingAlternatives {
+    pub channels: Vec<EpgChannel>,
+    pub user: TunerUser,
+    pub stream_id: Option<TunerSubscriptionId>,
+}
+
+#[async_trait]
+impl Handler<StartStreamingAlternatives> for TunerManager {
+    async fn handle(&mut self, msg: StartStreamingAlternatives, ctx: &mut Context<Self>)
+        -> <StartStreamingAlternatives as Message>::Reply {
+        for channel in msg.channels {
+            let result = <Self as Handler<StartStreaming>>::handle(self, StartStreaming {
+                channel: channel.clone(), user: msg.user.clone(), stream_id: msg.stream_id,
+            }, ctx).await;
+            match result {
+                Ok(stream) => return Ok((stream, channel)),
+                Err(Error::TunerUnavailable) => continue,
+                Err(error) => return Err(error),
+            }
+        }
+        Err(Error::TunerUnavailable)
+    }
+}
+
 #[async_trait]
 impl Handler<StartStreaming> for TunerManager {
     async fn handle(
@@ -515,6 +671,12 @@ impl Handler<StartStreaming> for TunerManager {
         let subscription = self
             .activate_tuner(&msg.channel, &msg.user, &msg.stream_id, ctx)
             .await?;
+
+        if msg.channel.source.is_none() && msg.channel.stream_format == crate::config::StreamFormat::Ts {
+            if let Some(cache_dir) = &self.config.epg.cache_dir {
+                subscription.broadcaster.emit(StartLogoCollector(cache_dir.clone())).await;
+            }
+        }
 
         let result = subscription
             .broadcaster
@@ -541,7 +703,7 @@ impl Handler<StartStreaming> for TunerManager {
             }
             Err(err) => {
                 tracing::error!(%err, %subscription.id, "Broadcaster may have stopped");
-                self.deactivate_tuner(subscription.id).await;
+                self.stop_streaming(subscription.id).await?;
                 Err(err.into())
             }
         }
@@ -594,6 +756,11 @@ pub struct TunerAvailable {
 struct Tuner {
     index: usize,
     name: String,
+    source: Option<String>,
+    remote_url: Option<url::Url>,
+    remote_index: Option<usize>,
+    remote_types: Vec<String>,
+    online: bool,
     channel_types: Vec<ChannelType>,
     command: String,
     time_limit: u64,
@@ -615,6 +782,11 @@ impl Tuner {
         Tuner {
             index,
             name: config.name.clone(),
+            source: config.source.clone(),
+            remote_url: None,
+            remote_index: None,
+            remote_types: config.channel_types.iter().map(ToString::to_string).collect(),
+            online: true,
             channel_types: config.channel_types.clone(),
             command: config.command.clone(),
             time_limit: config.time_limit,
@@ -657,7 +829,8 @@ impl Tuner {
     }
 
     fn is_supported_type(&self, channel: &EpgChannel) -> bool {
-        self.channel_types.contains(&channel.channel_type)
+        self.online && self.source == channel.source && self.channel_types.contains(&channel.channel_type)
+            && (self.source.is_none() || channel.upstream_type.as_ref().is_some_and(|kind| self.remote_types.contains(kind)))
     }
 
     fn is_excluded_for(&self, channel: &EpgChannel) -> bool {
@@ -669,7 +842,7 @@ impl Tuner {
     fn is_available_for(&self, channel: &EpgChannel) -> bool {
         match self.restriction {
             Restriction::Channel(ch_type, ref ch) => {
-                ch_type == channel.channel_type && ch.as_str() == channel.channel
+                self.is_supported_type(channel) && ch_type == channel.channel_type && ch.as_str() == channel.channel
             }
             Restriction::Exclusive => false,
             _ => self.is_available() && self.is_supported_type(channel),
@@ -677,6 +850,7 @@ impl Tuner {
     }
 
     fn is_reuseable(&self, channel: &EpgChannel) -> bool {
+        if !self.online || self.source != channel.source { return false; }
         match self.restriction {
             Restriction::Exclusive => false,
             _ => self.activity.is_reuseable(channel),
@@ -704,13 +878,23 @@ impl Tuner {
     async fn activate<C>(
         &mut self,
         channel: &EpgChannel,
+        priority: TunerUserPriority,
         filters: Vec<String>,
         ctx: &C,
     ) -> Result<(), Error>
     where
         C: Spawn,
     {
-        let command = match self.make_command(channel) {
+        if self.remote_url.is_some() {
+            let id = TunerSessionId::new(self.index);
+            let broadcaster = ctx.spawn_actor(Broadcaster::new(id, self.time_limit)).await;
+            self.activity = TunerActivity::Active(Box::new(TunerSession {
+                id, channel: channel.clone(), pipeline: None, broadcaster,
+                remote_pipelines: HashMap::new(), subscribers: HashMap::new(), next_serial_number: 1,
+            }));
+            return Ok(());
+        }
+        let command = match self.make_command(channel, priority) {
             Ok(command) => command,
             Err(err) => {
                 tracing::error!(%err, tuner.index = self.index, %channel, "Failed to render the tuner command");
@@ -732,6 +916,42 @@ impl Tuner {
         subscription
     }
 
+    async fn subscribe_for<C: Spawn>(
+        &mut self, user: &TunerUser, channel: &EpgChannel, filters: Vec<String>, ctx: &C,
+    ) -> Result<TunerSubscription, Error> {
+        if self.remote_url.is_none() { return Ok(self.subscribe(user)); }
+        let mut url = self.remote_url.as_ref().unwrap().clone();
+        url.path_segments_mut().expect("remote source URL must be a base URL")
+            .pop_if_empty().extend(["api", "channels", channel.upstream_type.as_deref().expect("remote channel must have upstream type"), channel.upstream_channel.as_deref().expect("remote channel must have upstream channel"), "stream"]);
+        url.query_pairs_mut().append_pair("decode", if self.decoded { "1" } else { "0" });
+        if channel.stream_format == crate::config::StreamFormat::Tlv {
+            url.query_pairs_mut().append_pair("format", "tlv");
+        }
+        let response = reqwest::Client::new().get(url)
+            .header("X-Mirakurun-Priority", user.priority.to_string())
+            .send().await.map_err(anyhow::Error::from).map_err(Error::from)
+            .and_then(|response| {
+                if response.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE {
+                    Err(Error::TunerUnavailable)
+                } else {
+                    response.error_for_status().map_err(anyhow::Error::from).map_err(Error::from)
+                }
+            });
+        let response = match response {
+            Ok(response) => response,
+            Err(error) => {
+                if let TunerActivity::Active(session) = &self.activity {
+                    if session.has_no_subscriber() { self.deactivate(); }
+                }
+                return Err(error.into());
+            }
+        };
+        let TunerActivity::Active(session) = &mut self.activity else { unreachable!() };
+        let mut subscription = session.subscribe_remote(user, response, filters, self.time_limit, ctx).await?;
+        subscription.decoded = self.decoded;
+        Ok(subscription)
+    }
+
     async fn stop_streaming(
         &mut self,
         id: TunerSubscriptionId,
@@ -749,15 +969,27 @@ impl Tuner {
             command,
             pid,
             users,
-            is_available: true,
-            is_remote: false,
-            is_free: self.is_available(),
+            is_available: self.online,
+            is_remote: self.source.is_some(),
+            is_free: self.online && self.is_available(),
             is_using: !self.is_available(),
             is_fault: false,
         }
     }
 
-    fn make_command(&self, channel: &EpgChannel) -> Result<String, Error> {
+    fn make_command(&self, channel: &EpgChannel, priority: TunerUserPriority) -> Result<String, Error> {
+        if let Some(base) = &self.remote_url {
+            let mut url = base.clone();
+            url.path_segments_mut().expect("remote source URL must be a base URL")
+                .pop_if_empty().extend(["api", "channels", channel.upstream_type.as_deref().expect("remote channel must have upstream type"), channel.upstream_channel.as_deref().expect("remote channel must have upstream channel"), "stream"]);
+            url.query_pairs_mut().append_pair("decode", if self.decoded { "1" } else { "0" });
+            if channel.stream_format == crate::config::StreamFormat::Tlv {
+                url.query_pairs_mut().append_pair("format", "tlv");
+            }
+            return Ok(format!("curl --fail --silent --show-error -H {} {}",
+                shell_words::quote(&format!("X-Mirakurun-Priority: {priority}")),
+                shell_words::quote(url.as_str())));
+        }
         let template = mustache::compile_str(&self.command)?;
         let data = mustache::MapBuilder::new()
             .insert("channel_type", &channel.channel_type)?
@@ -902,8 +1134,9 @@ struct TunerSession {
     id: TunerSessionId,
     channel: EpgChannel,
     // Used for closing the tuner in order to take over the right to use it.
-    pipeline: CommandPipeline<TunerSessionId>,
+    pipeline: Option<CommandPipeline<TunerSessionId>>,
     broadcaster: Address<Broadcaster>,
+    remote_pipelines: HashMap<u32, (Option<CommandPipeline<TunerSessionId>>, Address<Broadcaster>, tokio::task::JoinHandle<()>)>,
     subscribers: HashMap<u32, TunerUser>,
     next_serial_number: u32,
 }
@@ -938,8 +1171,9 @@ impl TunerSession {
         Ok(TunerSession {
             id,
             channel: channel.clone(),
-            pipeline,
+            pipeline: Some(pipeline),
             broadcaster,
+            remote_pipelines: HashMap::new(),
             subscribers: HashMap::new(),
             next_serial_number: 1,
         })
@@ -950,7 +1184,9 @@ impl TunerSession {
     }
 
     fn is_reuseable(&self, channel: &EpgChannel) -> bool {
-        self.channel.channel_type == channel.channel_type && self.channel.channel == channel.channel
+        self.channel.source == channel.source && self.channel.channel_type == channel.channel_type && self.channel.channel == channel.channel
+            && self.channel.upstream_type == channel.upstream_type && self.channel.upstream_channel == channel.upstream_channel
+            && self.channel.stream_format == channel.stream_format
     }
 
     fn subscribe(&mut self, user: &TunerUser) -> TunerSubscription {
@@ -962,6 +1198,35 @@ impl TunerSession {
         self.subscribers.insert(serial_number, user.clone());
 
         TunerSubscription::new(id, self.broadcaster.clone(), user.max_stuck_time())
+    }
+
+    async fn subscribe_remote<C: Spawn>(
+        &mut self, user: &TunerUser, mut response: reqwest::Response, filters: Vec<String>,
+        time_limit: u64, ctx: &C,
+    ) -> Result<TunerSubscription, Error> {
+        let serial = self.next_serial_number;
+        let broadcaster = ctx.spawn_actor(Broadcaster::new(self.id, time_limit)).await;
+        let (mut writer, reader) = tokio::io::duplex(64 * 1024);
+        let pipeline = if filters.is_empty() {
+            broadcaster.emit(BindStream(reader)).await;
+            None
+        } else {
+            let mut pipeline = spawn_pipeline(filters, self.id, "tuner", ctx)?;
+            let (mut input, output) = pipeline.take_endpoints();
+            ctx.spawn_task(async move { let _ = tokio::io::copy(&mut tokio::io::BufReader::new(reader), &mut input).await; });
+            broadcaster.emit(BindStream(output)).await;
+            Some(pipeline)
+        };
+        let task = tokio::spawn(async move {
+            while let Ok(Some(chunk)) = response.chunk().await {
+                if writer.write_all(&chunk).await.is_err() { break; }
+            }
+        });
+        self.next_serial_number += 1;
+        let id = TunerSubscriptionId::new(self.id, serial);
+        self.subscribers.insert(serial, user.clone());
+        self.remote_pipelines.insert(serial, (pipeline, broadcaster.clone(), task));
+        Ok(TunerSubscription::new(id, broadcaster, user.max_stuck_time()))
     }
 
     fn can_grab(&self, priority: TunerUserPriority) -> bool {
@@ -980,7 +1245,12 @@ impl TunerSession {
             Some(ref user) => tracing::debug!(subscription.id = %id, %user.info, "Unsubscribed"),
             None => tracing::warn!(subscription.id = %id, "Not subscribed"),
         }
-        self.broadcaster.emit(Unsubscribe { id }).await;
+        if let Some((_, broadcaster, task)) = self.remote_pipelines.remove(&id.serial_number) {
+            task.abort();
+            broadcaster.emit(Unsubscribe { id }).await;
+        } else {
+            self.broadcaster.emit(Unsubscribe { id }).await;
+        }
         Ok(user)
     }
 
@@ -1000,8 +1270,9 @@ impl TunerSession {
     }
 
     fn get_mirakurun_models(&self) -> (Option<String>, Option<u32>, Vec<MirakurunTunerUser>) {
-        let command = self.pipeline.get_command(0).map(|s| s.to_string());
-        let pids = self.pipeline.pids().iter().cloned().next().flatten();
+        let pipeline = self.pipeline.as_ref().or_else(|| self.remote_pipelines.values().next().and_then(|(p, _, _)| p.as_ref()));
+        let command = pipeline.and_then(|p| p.get_command(0)).map(|s| s.to_string());
+        let pids = pipeline.and_then(|p| p.pids().iter().cloned().next().flatten());
         let users = self
             .subscribers
             .values()
@@ -1013,6 +1284,9 @@ impl TunerSession {
 
 impl Drop for TunerSession {
     fn drop(&mut self) {
+        for (_, _, task) in self.remote_pipelines.values() {
+            task.abort();
+        }
         tracing::debug!(session.id = %self.id, "Deactivated");
     }
 }
@@ -1603,7 +1877,7 @@ mod tests {
 
             assert!(!tuner.is_subscribed(&dummy_id));
 
-            let result = tuner.activate(&create_channel("1"), vec![], &system).await;
+            let result = tuner.activate(&create_channel("1"), 0.into(), vec![], &system).await;
             assert!(result.is_ok());
             assert!(!tuner.is_subscribed(&dummy_id));
 
@@ -1632,7 +1906,7 @@ mod tests {
 
             assert!(!tuner.is_active());
 
-            let result = tuner.activate(&create_channel("1"), vec![], &system).await;
+            let result = tuner.activate(&create_channel("1"), 0.into(), vec![], &system).await;
             assert!(result.is_ok());
             assert!(tuner.is_active());
         }
@@ -1645,7 +1919,7 @@ mod tests {
         {
             let config = create_config("true".to_string());
             let mut tuner = Tuner::new(0, &config);
-            let result = tuner.activate(&create_channel("1"), vec![], &system).await;
+            let result = tuner.activate(&create_channel("1"), 0.into(), vec![], &system).await;
             assert!(result.is_ok());
             tokio::task::yield_now().await;
         }
@@ -1653,7 +1927,7 @@ mod tests {
         {
             let config = create_config("'".to_string());
             let mut tuner = Tuner::new(0, &config);
-            let result = tuner.activate(&create_channel("1"), vec![], &system).await;
+            let result = tuner.activate(&create_channel("1"), 0.into(), vec![], &system).await;
             assert_matches!(
                 result,
                 Err(Error::CommandFailed(CommandUtilError::UnableToParse(_)))
@@ -1671,7 +1945,7 @@ mod tests {
         if !skip {
             let config = create_config("no-such-command".to_string());
             let mut tuner = Tuner::new(0, &config);
-            let result = tuner.activate(&create_channel("1"), vec![], &system).await;
+            let result = tuner.activate(&create_channel("1"), 0.into(), vec![], &system).await;
             assert_matches!(
                 result,
                 Err(Error::CommandFailed(CommandUtilError::UnableToSpawn(..)))
@@ -1690,7 +1964,7 @@ mod tests {
             let result = tuner.stop_streaming(Default::default()).await;
             assert_matches!(result, Err(Error::SessionNotFound));
 
-            let result = tuner.activate(&create_channel("1"), vec![], &system).await;
+            let result = tuner.activate(&create_channel("1"), 0.into(), vec![], &system).await;
             assert!(result.is_ok());
             let subscription = tuner.subscribe(&TunerUser {
                 info: TunerUserInfo::Web {
@@ -1722,7 +1996,7 @@ mod tests {
             assert!(tuner.can_grab(0.into()));
 
             tuner
-                .activate(&create_channel("1"), vec![], &system)
+            .activate(&create_channel("1"), 0.into(), vec![], &system)
                 .await
                 .unwrap();
             tuner.subscribe(&create_user(0.into()));
@@ -1760,7 +2034,7 @@ mod tests {
             assert_matches!(tuner.priority(), None);
 
             tuner
-                .activate(&create_channel("1"), vec![], &system)
+            .activate(&create_channel("1"), 0.into(), vec![], &system)
                 .await
                 .unwrap();
 
@@ -1792,14 +2066,14 @@ mod tests {
             let config = create_config("true".to_string());
             let mut tuner = Tuner::new(0, &config);
             tuner
-                .activate(&create_channel("1"), vec![], &system)
+            .activate(&create_channel("1"), 0.into(), vec![], &system)
                 .await
                 .ok();
 
             tokio::task::yield_now().await;
 
             tuner.deactivate();
-            let result = tuner.activate(&create_channel("2"), vec![], &system).await;
+            let result = tuner.activate(&create_channel("2"), 0.into(), vec![], &system).await;
             assert!(result.is_ok());
 
             tokio::task::yield_now().await;
@@ -1849,6 +2123,7 @@ mod tests {
 
     fn create_config(command: String) -> TunerConfig {
         TunerConfig {
+            source: None,
             name: "tuner".to_string(),
             channel_types: vec![ChannelType::GR],
             command,

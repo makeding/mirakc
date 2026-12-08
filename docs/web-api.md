@@ -1,5 +1,13 @@
 # Web API
 
+`POST /api/programs/window` accepts `{"serviceIds":[3273601024]}` and returns
+`[{"serviceId":3273601024,"name":"channel name","programs":[...]}]` in
+request order. Each programs array contains up to three complete Mirakurun
+programme objects: the current programme, when one exists, followed by upcoming
+programmes. In a schedule gap it starts with the next programme; clients must
+use `startAt` and `duration` to determine whether a programme is on air.
+Unknown service IDs are omitted.
+
 > [!WARNING]
 > See the Swagger UI for a detailed description of each web API endpoint.
 > This document will be removed eventually.
@@ -19,6 +27,7 @@ Web API endpoints listed below have been implemented at this moment:
 | [GET /api/services/{id}/programs]               |                            |
 | [GET /api/services/{id}/stream]                 | :heavy_check_mark:         |
 | [GET /api/programs]                             | :heavy_check_mark:         |
+| POST /api/programs/window                       |                            |
 | [GET /api/programs/{id}]                        | :heavy_check_mark:         |
 | [GET /api/programs/{id}/stream]                 | :heavy_check_mark:         |
 | [GET /api/tuners]                               | :heavy_check_mark:         |

@@ -5,6 +5,33 @@ use axum_extra::headers::UserAgent;
 use super::*;
 use crate::onair;
 
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowRequest {
+    service_ids: Vec<ServiceId>,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WindowService {
+    service_id: ServiceId,
+    name: String,
+    programs: Vec<serde_json::Value>,
+}
+
+pub(super) async fn window<E>(
+    State(EpgExtractor(epg)): State<EpgExtractor<E>>,
+    Json(request): Json<WindowRequest>,
+) -> Result<Json<Vec<WindowService>>, Error>
+where
+    E: Call<epg::QueryProgramWindow>,
+{
+    let services = epg.call(epg::QueryProgramWindow { service_ids: request.service_ids }).await?;
+    Ok(Json(services.into_iter().map(|(service_id, name, programs)| WindowService {
+        service_id, name, programs: programs.iter().map(|program| program.wire_value()).collect(),
+    }).collect()))
+}
+
 /// Lists TV programs.
 ///
 /// The list contains TV programs that have ended.
@@ -24,7 +51,7 @@ use crate::onair;
 )]
 pub(super) async fn list<E>(
     State(EpgExtractor(epg)): State<EpgExtractor<E>>,
-) -> Result<Json<Vec<MirakurunProgram>>, Error>
+) -> Result<Json<Vec<serde_json::Value>>, Error>
 where
     E: Call<epg::QueryPrograms>,
     E: Call<epg::QueryServices>,
@@ -34,7 +61,7 @@ where
     for &service_id in services.keys() {
         let programs = epg.call(epg::QueryPrograms { service_id }).await?;
         result.reserve(programs.len());
-        result.extend(programs.values().cloned().map(MirakurunProgram::from));
+        result.extend(programs.values().map(|program| program.wire_value()));
     }
     Ok(result.into())
 }
@@ -75,7 +102,7 @@ pub(super) async fn get<E, O>(
     State(OnairProgramManagerExtractor(onair_manager)): State<OnairProgramManagerExtractor<O>>,
     user_agent: Option<TypedHeader<UserAgent>>,
     Path(program_id): Path<ProgramId>,
-) -> Result<Json<MirakurunProgram>, Error>
+) -> Result<Json<serde_json::Value>, Error>
 where
     E: Call<epg::QueryProgram>,
     O: Call<onair::QueryOnairProgram>,
@@ -100,7 +127,7 @@ where
         }
     }
 
-    Ok(Json(program.into()))
+    Ok(Json(program.wire_value()))
 }
 
 fn is_epgstation(user_agent: &Option<TypedHeader<UserAgent>>) -> bool {
