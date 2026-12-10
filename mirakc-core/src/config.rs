@@ -664,6 +664,8 @@ pub struct TunerConfig {
     pub channel_types: Vec<ChannelType>,
     #[serde(default)]
     pub command: String,
+    #[serde(default)]
+    pub device: Option<PathBuf>,
     #[serde(default = "TunerConfig::default_time_limit")]
     pub time_limit: u64,
     #[serde(default)]
@@ -715,6 +717,7 @@ impl Default for TunerConfig {
             name: "".to_string(),
             channel_types: vec![],
             command: "".to_string(),
+            device: None,
             time_limit: Self::default_time_limit(),
             disabled: false,
             decoded: false,

@@ -394,6 +394,15 @@ impl Actor for TunerManager {
         // It's guaranteed that no response is sent before tuners are loaded.
         tracing::debug!("Started");
         self.load_tuners();
+        if self.tuners.iter().any(|tuner| tuner.device.is_some()) {
+            let addr = ctx.address().clone();
+            ctx.spawn_task(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                    addr.emit(RefreshLocalTuners).await;
+                }
+            });
+        }
         for source in self.config.remote_sources.iter().filter(|source| source.tuner_enabled) {
             let source = source.clone();
             let addr = ctx.address().clone();
@@ -437,6 +446,31 @@ impl Actor for TunerManager {
 
     async fn stopped(&mut self, _ctx: &mut Context<Self>) {
         tracing::debug!("Stopped");
+    }
+}
+
+#[derive(Message)]
+struct RefreshLocalTuners;
+
+#[async_trait]
+impl Handler<RefreshLocalTuners> for TunerManager {
+    async fn handle(&mut self, _msg: RefreshLocalTuners, _ctx: &mut Context<Self>) {
+        for tuner in &mut self.tuners {
+            let Some(device) = &tuner.device else { continue };
+            let present = device.exists();
+            if present == tuner.device_present { continue; }
+            tuner.device_present = present;
+            if !present {
+                tuner.deactivate();
+            }
+            self.event_emitters.emit(Event::StatusChanged(tuner.index)).await;
+            if present {
+                self.tuner_available.emit(TunerAvailable {
+                    index: tuner.index,
+                    channel_types: tuner.channel_types.clone(),
+                }).await;
+            }
+        }
     }
 }
 
@@ -761,6 +795,8 @@ struct Tuner {
     remote_index: Option<usize>,
     remote_types: Vec<String>,
     online: bool,
+    device: Option<std::path::PathBuf>,
+    device_present: bool,
     channel_types: Vec<ChannelType>,
     command: String,
     time_limit: u64,
@@ -787,6 +823,8 @@ impl Tuner {
             remote_index: None,
             remote_types: config.channel_types.iter().map(ToString::to_string).collect(),
             online: true,
+            device: config.device.clone(),
+            device_present: config.device.as_ref().is_none_or(|device| device.exists()),
             channel_types: config.channel_types.clone(),
             command: config.command.clone(),
             time_limit: config.time_limit,
@@ -829,7 +867,7 @@ impl Tuner {
     }
 
     fn is_supported_type(&self, channel: &EpgChannel) -> bool {
-        self.online && self.source == channel.source && self.channel_types.contains(&channel.channel_type)
+        self.is_online() && self.source == channel.source && self.channel_types.contains(&channel.channel_type)
             && (self.source.is_none() || channel.upstream_type.as_ref().is_some_and(|kind| self.remote_types.contains(kind)))
     }
 
@@ -850,7 +888,7 @@ impl Tuner {
     }
 
     fn is_reuseable(&self, channel: &EpgChannel) -> bool {
-        if !self.online || self.source != channel.source { return false; }
+        if !self.is_online() || self.source != channel.source { return false; }
         match self.restriction {
             Restriction::Exclusive => false,
             _ => self.activity.is_reuseable(channel),
@@ -969,12 +1007,16 @@ impl Tuner {
             command,
             pid,
             users,
-            is_available: self.online,
+            is_available: self.is_online(),
             is_remote: self.source.is_some(),
-            is_free: self.online && self.is_available(),
+            is_free: self.is_online() && self.is_available(),
             is_using: !self.is_available(),
             is_fault: false,
         }
+    }
+
+    fn is_online(&self) -> bool {
+        self.online && self.device.as_ref().is_none_or(|device| device.exists())
     }
 
     fn make_command(&self, channel: &EpgChannel, priority: TunerUserPriority) -> Result<String, Error> {

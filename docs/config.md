@@ -715,6 +715,9 @@ Definitions of tuners.  At least, one tuner must be defined.
 * command
   * A Mustache template string of a command to open the tuner
   * The command must output the channel's configured stream format to `stdout`
+* device (optional)
+  * A local device path whose presence controls tuner availability; its removal
+    releases an active tuner and its return makes the tuner available again.
 * time-limit (optional)
   * A time limit in milliseconds
   * Stop streaming if no TS packet comes from the tuner for the time limit
