@@ -47,6 +47,13 @@ pub use models::EitSection;
 pub use models::EventGroupDescriptor;
 pub use models::SeriesDescriptor;
 
+async fn playback_active<T: Call<QueryTuners>>(tuner_manager: &T) -> actlet::Result<bool> {
+    let tuners = tuner_manager.call(QueryTuners).await?;
+    Ok(tuners.iter().flat_map(|tuner| &tuner.users).any(|user| {
+        !user.id.starts_with("job:") && !user.id.starts_with("onair-program-tracker:")
+    }))
+}
+
 pub struct Epg<T> {
     config: Arc<Config>,
     tuner_manager: T,

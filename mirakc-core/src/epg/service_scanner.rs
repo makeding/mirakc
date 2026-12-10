@@ -29,6 +29,7 @@ impl<T> ServiceScanner<T>
 where
     T: Clone,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
 {
     const LABEL: &'static str = "epg.scan-services";
@@ -43,23 +44,37 @@ where
     pub async fn scan_services<C: Spawn>(
         self,
         ctx: &C,
-    ) -> Vec<(EpgChannel, Option<IndexMap<ServiceId, EpgService>>)> {
+        yield_to_playback: bool,
+    ) -> anyhow::Result<Option<Vec<(EpgChannel, Option<IndexMap<ServiceId, EpgService>>)>>>
+    {
         let mut results = Vec::new();
 
         for channel in self.config.channels.iter() {
+            if yield_to_playback && playback_active(&self.tuner_manager).await? {
+                return Ok(None);
+            }
             let command = match channel.stream_format {
                 crate::config::StreamFormat::Ts => &self.config.jobs.scan_services.command,
                 crate::config::StreamFormat::Tlv => &self.config.jobs.scan_services.tlv_command,
             };
-            let result = match Self::scan_services_in_channel(
+            let scan = Self::scan_services_in_channel(
                 channel,
                 command,
                 self.config.jobs.scan_services.timeout,
                 &self.tuner_manager,
                 ctx,
-            )
-            .await
-            {
+            );
+            let result = match if yield_to_playback {
+                tokio::select! {
+                    result = scan => result,
+                    result = wait_for_playback(&self.tuner_manager) => {
+                        result?;
+                        return Ok(None);
+                    },
+                }
+            } else {
+                scan.await
+            } {
                 Ok(services) => {
                     let mut map = IndexMap::new();
                     for service in services.into_iter() {
@@ -75,7 +90,7 @@ where
             results.push((channel.clone().into(), result));
         }
 
-        results
+        Ok(Some(results))
     }
 
     async fn scan_services_in_channel<C: Spawn>(
@@ -149,6 +164,15 @@ where
             .into_iter()
             .map(|sv| EpgService::from((channel, &sv)))
             .collect())
+    }
+}
+
+async fn wait_for_playback<T: Call<QueryTuners>>(tuner_manager: &T) -> actlet::Result<()> {
+    loop {
+        if playback_active(tuner_manager).await? {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
     }
 }
 

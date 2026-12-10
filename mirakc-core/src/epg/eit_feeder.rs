@@ -188,7 +188,7 @@ where
             };
             loop {
                 if self.yield_to_playback {
-                    while Self::playback_active(&self.tuner_manager).await? {
+                    while playback_active(&self.tuner_manager).await? {
                         tokio::time::sleep(Duration::from_secs(2)).await;
                     }
                 }
@@ -206,13 +206,6 @@ where
             }
         }
         Ok(())
-    }
-
-    async fn playback_active(tuner_manager: &T) -> Result<bool, Error> {
-        let tuners = tuner_manager.call(QueryTuners).await?;
-        Ok(tuners.iter().flat_map(|tuner| &tuner.users).any(|user| {
-            !user.id.starts_with("job:") && !user.id.starts_with("onair-program-tracker:")
-        }))
     }
 
     async fn collect_eits_in_channel<C: Spawn>(
@@ -323,7 +316,7 @@ where
                     break;
                 }
                 _ = check_playback.tick(), if yield_to_playback => {
-                    if Self::playback_active(tuner_manager).await? {
+                    if playback_active(tuner_manager).await? {
                         interrupted = true;
                         break;
                     }

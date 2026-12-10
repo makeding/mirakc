@@ -28,6 +28,7 @@ impl<T, E, F> JobManager<T, E, F>
 where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
     E: Clone + Send + Sync + 'static,
     E: Emit<SaveSchedules>,
@@ -62,25 +63,62 @@ where
             tracing::debug!(job = "scan-services", "Disabled for debug");
             return;
         }
-        self.invoke_scan_services(ctx).await;
+        self.invoke_scan_services(ctx, true).await;
         self.schedule_scan_services(ctx);
     }
 
-    async fn invoke_scan_services(&mut self, ctx: &mut Context<Self>) {
+    async fn invoke_scan_services(&mut self, ctx: &mut Context<Self>, automatic: bool) {
         if self.scanning_services {
             tracing::warn!(job = "scan-services", "Already running, skip");
             return;
+        }
+
+        let yield_to_playback = automatic && self.config.epg.yield_to_playback;
+        if yield_to_playback {
+            match playback_active(&self.tuner_manager).await {
+                Ok(true) => {
+                    self.retry_scan_services(ctx);
+                    return;
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    tracing::error!(%err, job = "scan-services");
+                    return;
+                }
+            }
         }
 
         tracing::info!(job = "scan-services", "Performing...");
         let now = Instant::now();
         self.scanning_services = true;
         let scanner = ServiceScanner::new(self.config.clone(), self.tuner_manager.clone());
-        let results = scanner.scan_services(ctx).await;
-        self.epg.emit(UpdateServices { results }).await;
+        let completed = match scanner.scan_services(ctx, yield_to_playback).await {
+            Ok(Some(results)) => {
+                self.epg.emit(UpdateServices { results }).await;
+                true
+            }
+            Ok(None) => {
+                self.retry_scan_services(ctx);
+                false
+            }
+            Err(err) => {
+                tracing::error!(%err, job = "scan-services");
+                false
+            }
+        };
         self.scanning_services = false;
         let elapsed = now.elapsed();
-        tracing::info!(job = "scan-services", elapsed = %humantime::format_duration(elapsed), "Done");
+        if completed {
+            tracing::info!(job = "scan-services", elapsed = %humantime::format_duration(elapsed), "Done");
+        }
+    }
+
+    fn retry_scan_services(&self, ctx: &Context<Self>) {
+        let addr = ctx.address().clone();
+        ctx.spawn_task(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            addr.emit(RetryScanServices).await;
+        });
     }
 
     fn schedule_scan_services(&self, ctx: &mut Context<Self>) {
@@ -207,6 +245,7 @@ impl<T, E, F> Handler<UpdateSchedulesFinished> for JobManager<T, E, F>
 where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
     E: Clone + Send + Sync + 'static,
     E: Emit<SaveSchedules>,
@@ -226,6 +265,7 @@ impl<T, E, F> Actor for JobManager<T, E, F>
 where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
     E: Clone + Send + Sync + 'static,
     E: Emit<SaveSchedules>,
@@ -282,6 +322,7 @@ impl<T, E, F> Handler<ScanServices> for JobManager<T, E, F>
 where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
     E: Clone + Send + Sync + 'static,
     E: Emit<SaveSchedules>,
@@ -299,6 +340,28 @@ where
 // invoke scan services
 
 #[derive(Message)]
+struct RetryScanServices;
+
+#[async_trait]
+impl<T, E, F> Handler<RetryScanServices> for JobManager<T, E, F>
+where
+    T: Clone + Send + Sync + 'static,
+    T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
+    T: TriggerFactory<StopStreaming>,
+    E: Clone + Send + Sync + 'static,
+    E: Emit<SaveSchedules>,
+    E: Emit<UpdateClocks>,
+    E: Emit<UpdateServices>,
+    F: Clone + Send + Sync + 'static,
+    F: Call<FeedEitSections>,
+{
+    async fn handle(&mut self, _msg: RetryScanServices, ctx: &mut Context<Self>) {
+        self.invoke_scan_services(ctx, true).await;
+    }
+}
+
+#[derive(Message)]
 struct InvokeScanServices;
 
 #[async_trait]
@@ -306,6 +369,7 @@ impl<T, E, F> Handler<InvokeScanServices> for JobManager<T, E, F>
 where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
     E: Clone + Send + Sync + 'static,
     E: Emit<SaveSchedules>,
@@ -316,7 +380,7 @@ where
 {
     async fn handle(&mut self, _msg: InvokeScanServices, ctx: &mut Context<Self>) {
         tracing::debug!(msg.name = "InvokeScanServices");
-        self.invoke_scan_services(ctx).await;
+        self.invoke_scan_services(ctx, false).await;
     }
 }
 
@@ -330,6 +394,7 @@ impl<T, E, F> Handler<SyncClocks> for JobManager<T, E, F>
 where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
     E: Clone + Send + Sync + 'static,
     E: Emit<SaveSchedules>,
@@ -354,6 +419,7 @@ impl<T, E, F> Handler<InvokeSyncClocks> for JobManager<T, E, F>
 where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
     E: Clone + Send + Sync + 'static,
     E: Emit<SaveSchedules>,
@@ -378,6 +444,7 @@ impl<T, E, F> Handler<UpdateSchedules> for JobManager<T, E, F>
 where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
     E: Clone + Send + Sync + 'static,
     E: Emit<SaveSchedules>,
@@ -402,6 +469,7 @@ impl<T, E, F> Handler<InvokeUpdateSchedules> for JobManager<T, E, F>
 where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
     E: Clone + Send + Sync + 'static,
     E: Emit<SaveSchedules>,
