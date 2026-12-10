@@ -25,6 +25,7 @@ impl<T, E> EitFeeder<T, E>
 where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
     E: Clone + Send + Sync + 'static,
     E: Call<QueryServices>,
@@ -67,6 +68,7 @@ where
             self.config.jobs.update_schedules.command.clone(),
             self.config.jobs.update_schedules.tlv_command.clone(),
             self.config.jobs.update_schedules.timeout,
+            self.config.epg.yield_to_playback,
             channels,
             self.tuner_manager.clone(),
             self.epg.clone(),
@@ -81,6 +83,7 @@ impl<T, E> Actor for EitFeeder<T, E>
 where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
     E: Clone + Send + Sync + 'static,
     E: Call<QueryServices>,
@@ -112,6 +115,7 @@ impl<T, E> Handler<FeedEitSections> for EitFeeder<T, E>
 where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
     E: Clone + Send + Sync + 'static,
     E: Call<QueryServices>,
@@ -135,6 +139,7 @@ pub struct EitCollector<T, E> {
     command: String,
     tlv_command: String,
     timeout: Duration,
+    yield_to_playback: bool,
     channels: Vec<EpgChannel>,
     tuner_manager: T,
     epg: E,
@@ -147,6 +152,7 @@ impl<T, E> EitCollector<T, E>
 where
     T: Clone,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
     E: Emit<FlushSchedule>,
     E: Emit<PrepareSchedule>,
@@ -158,6 +164,7 @@ where
         command: String,
         tlv_command: String,
         timeout: Duration,
+        yield_to_playback: bool,
         channels: Vec<EpgChannel>,
         tuner_manager: T,
         epg: E,
@@ -166,6 +173,7 @@ where
             command,
             tlv_command,
             timeout,
+            yield_to_playback,
             channels,
             tuner_manager,
             epg,
@@ -178,27 +186,44 @@ where
                 crate::config::StreamFormat::Ts => &self.command,
                 crate::config::StreamFormat::Tlv => &self.tlv_command,
             };
-            Self::collect_eits_in_channel(
-                channel,
-                command,
-                self.timeout,
-                &self.tuner_manager,
-                &self.epg,
-                ctx,
-            )
-            .await?;
+            loop {
+                if self.yield_to_playback {
+                    while Self::playback_active(&self.tuner_manager).await? {
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                    }
+                }
+                if Self::collect_eits_in_channel(
+                    channel,
+                    command,
+                    self.timeout,
+                    self.yield_to_playback,
+                    &self.tuner_manager,
+                    &self.epg,
+                    ctx,
+                ).await? {
+                    break;
+                }
+            }
         }
         Ok(())
+    }
+
+    async fn playback_active(tuner_manager: &T) -> Result<bool, Error> {
+        let tuners = tuner_manager.call(QueryTuners).await?;
+        Ok(tuners.iter().flat_map(|tuner| &tuner.users).any(|user| {
+            !user.id.starts_with("job:") && !user.id.starts_with("onair-program-tracker:")
+        }))
     }
 
     async fn collect_eits_in_channel<C: Spawn>(
         channel: &EpgChannel,
         command: &str,
         timeout: Duration,
+        yield_to_playback: bool,
         tuner_manager: &T,
         epg: &E,
         ctx: &C,
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         tracing::debug!(channel.name, "Collecting EIT sections...");
 
         let user = TunerUser {
@@ -238,23 +263,24 @@ where
         }.in_current_span());
 
         let mut reader = BufReader::new(output);
-        let mut json = String::new();
+        let mut json = Vec::new();
         let mut num_sections = 0;
         let mut service_ids = HashSet::new();
 
         let timeout = tokio::time::sleep(timeout);
         tokio::pin!(timeout);
+        let mut check_playback = tokio::time::interval(Duration::from_secs(2));
+        let mut interrupted = false;
 
         loop {
             tokio::select! {
                 result = {
-                    assert!(json.is_empty());
-                    reader.read_line(&mut json)
+                    reader.read_until(b'\n', &mut json)
                 }=> {
                     if result? == 0 {
                         break;
                     }
-                    let mut section = match serde_json::from_str::<EitSection>(&json) {
+                    let mut section = match serde_json::from_slice::<EitSection>(&json) {
                         Ok(section) if section.is_valid() => section,
                         Ok(section) => {
                             tracing::warn!(%channel, section.table_id, "Invalid table_id");
@@ -296,6 +322,12 @@ where
                     tracing::warn!(err = "Timed out", %channel);
                     break;
                 }
+                _ = check_playback.tick(), if yield_to_playback => {
+                    if Self::playback_active(tuner_manager).await? {
+                        interrupted = true;
+                        break;
+                    }
+                }
             }
         }
 
@@ -319,7 +351,7 @@ where
             "Collected EIT sections"
         );
 
-        Ok(())
+        Ok(!interrupted)
     }
 }
 
@@ -359,12 +391,13 @@ mod tests {
             &channel_gr!("channel", "0"),
             &config.jobs.update_schedules.command,
             config.jobs.update_schedules.timeout,
+            false,
             &tuner_stub,
             &epg_mock,
             &ctx,
         )
         .await;
-        assert_matches!(result, Ok(()));
+        assert_matches!(result, Ok(true));
     }
 
     #[test(tokio::test)]
@@ -397,12 +430,13 @@ mod tests {
             &channel_gr!("channel", "0"),
             &config.jobs.update_schedules.command,
             config.jobs.update_schedules.timeout,
+            false,
             &tuner_stub,
             &epg_mock,
             &ctx,
         )
         .await;
-        assert_matches!(result, Ok(()));
+        assert_matches!(result, Ok(true));
     }
 
     #[test(tokio::test)]
@@ -472,12 +506,13 @@ mod tests {
             &channel_gr!("channel", "0"),
             &config.jobs.update_schedules.command,
             config.jobs.update_schedules.timeout,
+            false,
             &tuner_stub,
             &epg_mock,
             &ctx,
         )
         .await;
-        assert_matches!(result, Ok(()));
+        assert_matches!(result, Ok(true));
     }
 
     #[test(tokio::test)]
@@ -534,12 +569,13 @@ mod tests {
             &channel_gr!("channel", "0"),
             &config.jobs.update_schedules.command,
             config.jobs.update_schedules.timeout,
+            false,
             &tuner_stub,
             &epg_mock,
             &ctx,
         )
         .await;
-        assert_matches!(result, Ok(()));
+        assert_matches!(result, Ok(true));
     }
 
     #[test(tokio::test)]
@@ -619,12 +655,13 @@ mod tests {
             &channel_gr!("channel", "0"),
             &config.jobs.update_schedules.command,
             config.jobs.update_schedules.timeout,
+            false,
             &tuner_stub,
             &epg_mock,
             &ctx,
         )
         .await;
-        assert_matches!(result, Ok(()));
+        assert_matches!(result, Ok(true));
     }
 
     // NOTE: The following code is not compilable:

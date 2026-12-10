@@ -151,7 +151,7 @@ where
         self.schedule_update_schedules(ctx);
     }
 
-    async fn invoke_update_schedules(&mut self, _ctx: &mut Context<Self>) {
+    async fn invoke_update_schedules(&mut self, ctx: &mut Context<Self>) {
         if self.updating_schedules {
             tracing::warn!(job = "update-schedules", "Already running, skip");
             return;
@@ -161,13 +161,16 @@ where
         let now = Instant::now();
         self.updating_schedules = true;
         let eit_feeder = self.eit_feeder.clone();
-        match eit_feeder.call(FeedEitSections).await {
-            Ok(_) => self.epg.emit(SaveSchedules).await,
-            Err(err) => tracing::error!(%err, job = "update-schedules"),
-        }
-        self.updating_schedules = false;
-        let elapsed = now.elapsed();
-        tracing::info!(job = "update-schedules", elapsed = %humantime::format_duration(elapsed), "Done");
+        let epg = self.epg.clone();
+        let addr = ctx.address().clone();
+        ctx.spawn_task(async move {
+            match eit_feeder.call(FeedEitSections).await {
+                Ok(Ok(())) => epg.emit(SaveSchedules).await,
+                Ok(Err(err)) => tracing::error!(%err, job = "update-schedules"),
+                Err(err) => tracing::error!(%err, job = "update-schedules"),
+            }
+            addr.emit(UpdateSchedulesFinished { elapsed: now.elapsed() }).await;
+        });
     }
 
     fn schedule_update_schedules(&mut self, ctx: &mut Context<Self>) {
@@ -191,6 +194,30 @@ where
             .ok()
             .and_then(|var| var.split_whitespace().position(|s| s == job))
             .is_some()
+    }
+}
+
+#[derive(Message)]
+struct UpdateSchedulesFinished {
+    elapsed: std::time::Duration,
+}
+
+#[async_trait]
+impl<T, E, F> Handler<UpdateSchedulesFinished> for JobManager<T, E, F>
+where
+    T: Clone + Send + Sync + 'static,
+    T: Call<StartStreaming>,
+    T: TriggerFactory<StopStreaming>,
+    E: Clone + Send + Sync + 'static,
+    E: Emit<SaveSchedules>,
+    E: Emit<UpdateClocks>,
+    E: Emit<UpdateServices>,
+    F: Clone + Send + Sync + 'static,
+    F: Call<FeedEitSections>,
+{
+    async fn handle(&mut self, msg: UpdateSchedulesFinished, _ctx: &mut Context<Self>) {
+        self.updating_schedules = false;
+        tracing::info!(job = "update-schedules", elapsed = %humantime::format_duration(msg.elapsed), "Done");
     }
 }
 

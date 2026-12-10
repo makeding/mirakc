@@ -355,6 +355,8 @@ impl Config {
 pub struct EpgConfig {
     #[serde(default)]
     pub cache_dir: Option<PathBuf>,
+    #[serde(default)]
+    pub yield_to_playback: bool,
 }
 
 impl EpgConfig {
@@ -1975,6 +1977,7 @@ mod tests {
             .unwrap(),
             EpgConfig {
                 cache_dir: Some("/path/to/epg".into()),
+                yield_to_playback: false,
             }
         );
 

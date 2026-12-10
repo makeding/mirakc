@@ -449,6 +449,7 @@ impl<T> Actor for Epg<T>
 where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn started(&mut self, ctx: &mut Context<Self>) {
@@ -551,6 +552,7 @@ impl<T> Handler<UpdateRemoteServices> for Epg<T>
 where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(&mut self, msg: UpdateRemoteServices, _ctx: &mut Context<Self>) {
@@ -579,6 +581,7 @@ impl<T> Handler<UpdateRemotePrograms> for Epg<T>
 where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(&mut self, msg: UpdateRemotePrograms, _ctx: &mut Context<Self>) {
@@ -597,6 +600,7 @@ impl<T> Handler<SaveRemotePrograms> for Epg<T>
 where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(&mut self, _msg: SaveRemotePrograms, _ctx: &mut Context<Self>) {
@@ -619,6 +623,7 @@ impl<T> Handler<QueryChannels> for Epg<T>
 where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(
@@ -682,6 +687,7 @@ impl<T> Handler<QueryChannel> for Epg<T>
 where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(
@@ -719,6 +725,7 @@ impl<T> Handler<QueryServices> for Epg<T>
 where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(
@@ -744,6 +751,7 @@ impl<T> Handler<QueryService> for Epg<T>
 where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(
@@ -772,6 +780,7 @@ impl<T> Handler<QueryClock> for Epg<T>
 where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(
@@ -800,6 +809,7 @@ impl<T> Handler<QueryProgramWindow> for Epg<T>
 where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(&mut self, msg: QueryProgramWindow, _ctx: &mut Context<Self>) -> <QueryProgramWindow as Message>::Reply {
@@ -822,6 +832,7 @@ impl<T> Handler<QueryPrograms> for Epg<T>
 where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(
@@ -847,6 +858,7 @@ impl<T> Handler<QueryProgram> for Epg<T>
 where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(
@@ -875,6 +887,7 @@ impl<T> Handler<UpdateServices> for Epg<T>
 where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(&mut self, msg: UpdateServices, _ctx: &mut Context<Self>) {
@@ -895,6 +908,7 @@ impl<T> Handler<UpdateClocks> for Epg<T>
 where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(&mut self, msg: UpdateClocks, _ctx: &mut Context<Self>) {
@@ -915,6 +929,7 @@ impl<T> Handler<PrepareSchedule> for Epg<T>
 where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(&mut self, msg: PrepareSchedule, _ctx: &mut Context<Self>) {
@@ -935,6 +950,7 @@ impl<T> Handler<UpdateSchedule> for Epg<T>
 where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(&mut self, msg: UpdateSchedule, _ctx: &mut Context<Self>) {
@@ -963,6 +979,7 @@ impl<T> Handler<FlushSchedule> for Epg<T>
 where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(&mut self, msg: FlushSchedule, _ctx: &mut Context<Self>) {
@@ -981,6 +998,7 @@ impl<T> Handler<SaveSchedules> for Epg<T>
 where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(&mut self, _msg: SaveSchedules, _ctx: &mut Context<Self>) {
@@ -1004,6 +1022,7 @@ impl<T> Handler<RegisterEmitter> for Epg<T>
 where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(
@@ -1070,6 +1089,7 @@ impl<T> Handler<UnregisterEmitter> for Epg<T>
 where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
+    T: Call<QueryTuners>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(&mut self, msg: UnregisterEmitter, _ctx: &mut Context<Self>) {
