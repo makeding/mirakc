@@ -206,14 +206,21 @@ fn build_filters(
         builder.set_content_type("application/octet-stream");
     }
     builder.add_pre_filters(&config.pre_filters, &filter_setting.pre_filters)?;
-    if !decoded && filter_setting.decode {
-        builder.add_decode_filter(&config.filters.decode_filter)?;
-    }
     let service_filter = match channel.stream_format {
         crate::config::StreamFormat::Ts => &config.filters.service_filter,
         crate::config::StreamFormat::Tlv => &config.filters.tlv_service_filter,
     };
-    builder.add_service_filter(service_filter)?;
+    let filter_first = config.filters.service_filter_before_decode
+        && channel.stream_format == crate::config::StreamFormat::Ts;
+    if filter_first {
+        builder.add_service_filter(service_filter)?;
+    }
+    if !decoded && filter_setting.decode {
+        builder.add_decode_filter(&config.filters.decode_filter)?;
+    }
+    if !filter_first {
+        builder.add_service_filter(service_filter)?;
+    }
     builder.add_post_filters(&config.post_filters, &filter_setting.post_filters)?;
     Ok(builder.build())
 }

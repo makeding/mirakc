@@ -936,6 +936,11 @@ A filter to decode TS packets.
 The `decode` query parameter for each streaming API endpoint configures the
 decode-filter of the streaming.
 
+For service streams, `filters.service-filter-before-decode: true` runs the TS
+service filter before the decoder. Enable this only when the service filter
+retains the conditional-access tables and packets required by the decoder.
+The default is `false`; TLV streams keep their existing filter order.
+
 ### filters.program-filter
 
 A filter to control streaming for a specified program.

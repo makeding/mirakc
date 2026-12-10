@@ -771,6 +771,8 @@ pub struct FiltersConfig {
     pub tlv_program_filter: FilterConfig,
     #[serde(default)]
     pub decode_filter: FilterConfig,
+    #[serde(default)]
+    pub service_filter_before_decode: bool,
 }
 
 impl FiltersConfig {
@@ -838,6 +840,7 @@ impl Default for FiltersConfig {
             tuner_filter: Default::default(),
             service_filter: Self::default_service_filter(),
             decode_filter: Default::default(),
+            service_filter_before_decode: false,
             program_filter: Self::default_program_filter(),
             tlv_service_filter: Self::default_tlv_service_filter(),
             tlv_program_filter: Self::default_tlv_program_filter(),
