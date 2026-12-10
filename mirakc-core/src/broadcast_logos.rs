@@ -27,9 +27,14 @@ impl SdtParser {
                 pos += 1;
                 continue;
             }
+            let is_sdt = ((self.packets[pos + 1] as u16 & 0x1f) << 8
+                | self.packets[pos + 2] as u16) == 0x11;
+            if !is_sdt {
+                pos += 188;
+                continue;
+            }
             let packet: Vec<_> = self.packets[pos..pos + 188].to_vec();
             pos += 188;
-            if ((packet[1] as u16 & 0x1f) << 8 | packet[2] as u16) != 0x11 { continue; }
             let control = (packet[3] >> 4) & 3;
             if control != 1 && control != 3 { continue; }
             let offset = if control == 3 { 5 + packet[4] as usize } else { 4 };
@@ -118,7 +123,8 @@ struct Logo {
 }
 
 pub(crate) async fn collect(cache_dir: PathBuf, mut chunks: mpsc::Receiver<Bytes>) -> anyhow::Result<()> {
-    let mut child = tokio::process::Command::new("mirakc-arib")
+    let mut child = tokio::process::Command::new("nice")
+        .args(["-n", "10", "mirakc-arib"])
         .arg("collect-logos")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

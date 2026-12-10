@@ -114,7 +114,14 @@ where
 
         let (input, mut output) = pipeline.take_endpoints();
 
-        let (handle, _) = ctx.spawn_task(stream.pipe(input).in_current_span());
+        let is_ts = channel.stream_format == crate::config::StreamFormat::Ts;
+        let (handle, _) = ctx.spawn_task(async move {
+            if is_ts {
+                stream.pipe_psi(input, &[0x00, 0x10, 0x11]).await;
+            } else {
+                stream.pipe(input).await;
+            }
+        }.in_current_span());
 
         let mut buf = Vec::new();
         tokio::time::timeout(timeout, output.read_to_end(&mut buf)).await??;

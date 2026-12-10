@@ -1,0 +1,13 @@
+Source: mirakc
+Section: video
+Priority: optional
+Maintainer: huggy <mirakc@huggy.moe>
+Build-Depends: debhelper-compat (= 13), cargo, rustc (>= 1.100), pkg-config, libaribtlv-dev (>= 0.6.1)
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+
+Package: mirakc
+Architecture: armhf
+Depends: ${misc:Depends}, ${shlibs:Depends}, coreutils, mirakc-arib
+Description: Mirakurun-compatible television backend
+ Television tuner, streaming, and programme guide server.

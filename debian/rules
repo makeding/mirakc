@@ -1,0 +1,22 @@
+#!/usr/bin/make -f
+
+export DEB_BUILD_MAINT_OPTIONS = hardening=+all
+export PKG_CONFIG_ALLOW_CROSS = 1
+
+DEB_HOST_MULTIARCH ?= $(shell dpkg-architecture -qDEB_HOST_MULTIARCH)
+export PKG_CONFIG_LIBDIR = /usr/lib/$(DEB_HOST_MULTIARCH)/pkgconfig:/usr/share/pkgconfig
+RUST_TARGET := armv7-unknown-linux-gnueabihf
+export CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER = arm-linux-gnueabihf-gcc
+export CC_armv7_unknown_linux_gnueabihf = arm-linux-gnueabihf-gcc
+export CXX_armv7_unknown_linux_gnueabihf = arm-linux-gnueabihf-g++
+
+%:
+	dh $@
+
+override_dh_auto_build:
+	$(MAKE) build OPTIONS='--release -p mirakc --target $(RUST_TARGET)'
+
+override_dh_auto_install:
+	install -Dm755 target/$(RUST_TARGET)/release/mirakc debian/mirakc/usr/bin/mirakc
+
+override_dh_auto_test:

@@ -3,6 +3,7 @@ use std::io;
 use std::pin::Pin;
 
 use bytes::Bytes;
+use bytes::BytesMut;
 use tokio::io::AsyncWrite;
 use tokio::io::AsyncWriteExt;
 use tokio_stream::Stream;
@@ -53,6 +54,53 @@ where
         W: AsyncWrite + Unpin,
     {
         pipe(self, writer).await;
+    }
+
+    pub async fn pipe_psi<W>(mut self, mut writer: W, pids: &'static [u16])
+    where
+        W: AsyncWrite + Unpin,
+    {
+        let mut pending = BytesMut::new();
+        loop {
+            let chunk = match self.next().await {
+                Some(Ok(chunk)) => chunk,
+                Some(Err(err)) => {
+                    if err.kind() == io::ErrorKind::BrokenPipe {
+                        tracing::debug!(stream.id = %self.id(), "Input has been closed");
+                    } else {
+                        tracing::error!(%err, stream.id = %self.id(), "Failed to read from input");
+                    }
+                    break;
+                }
+                None => break,
+            };
+            pending.extend_from_slice(&chunk);
+            let mut output = BytesMut::new();
+            let mut pos = 0;
+            while pending.len() - pos >= 188 {
+                if pending[pos] != 0x47 {
+                    pos += 1;
+                    continue;
+                }
+                let pid = ((pending[pos + 1] as u16 & 0x1f) << 8) | pending[pos + 2] as u16;
+                if pids.contains(&pid) {
+                    output.extend_from_slice(&pending[pos..pos + 188]);
+                }
+                pos += 188;
+            }
+            let _ = pending.split_to(pos);
+            if !output.is_empty() {
+                if let Err(err) = writer.write_all(&output).await {
+                    if err.kind() == io::ErrorKind::BrokenPipe {
+                        tracing::debug!(stream.id = %self.id(), "Output has been closed");
+                    } else {
+                        tracing::error!(%err, stream.id = %self.id(), "Failed to write to output");
+                    }
+                    break;
+                }
+            }
+        }
+        let _ = writer.shutdown().await;
     }
 }
 
