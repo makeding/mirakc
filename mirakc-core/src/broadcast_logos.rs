@@ -19,44 +19,56 @@ impl SdtParser {
         Self { packets: Vec::new(), section: Vec::new(), continuity: None, logos }
     }
 
-    fn feed(&mut self, data: &[u8]) {
-        self.packets.extend_from_slice(data);
+    fn feed(&mut self, mut data: &[u8]) {
+        while !self.packets.is_empty() {
+            let n = (188 - self.packets.len()).min(data.len());
+            self.packets.extend_from_slice(&data[..n]);
+            data = &data[n..];
+            if self.packets.len() < 188 { return; }
+            if self.packets[0] != 0x47 {
+                let skip = self.packets.iter().position(|byte| *byte == 0x47).unwrap_or(188);
+                self.packets.drain(..skip);
+                continue;
+            }
+            let mut packet = [0u8; 188];
+            packet.copy_from_slice(&self.packets);
+            self.packets.clear();
+            self.feed_packet(&packet);
+        }
         let mut pos = 0;
-        while self.packets.len() - pos >= 188 {
-            if self.packets[pos] != 0x47 {
+        while data.len() - pos >= 188 {
+            if data[pos] != 0x47 {
                 pos += 1;
                 continue;
             }
-            let is_sdt = ((self.packets[pos + 1] as u16 & 0x1f) << 8
-                | self.packets[pos + 2] as u16) == 0x11;
-            if !is_sdt {
-                pos += 188;
-                continue;
-            }
-            let packet: Vec<_> = self.packets[pos..pos + 188].to_vec();
+            self.feed_packet(&data[pos..pos + 188]);
             pos += 188;
-            let control = (packet[3] >> 4) & 3;
-            if control != 1 && control != 3 { continue; }
-            let offset = if control == 3 { 5 + packet[4] as usize } else { 4 };
-            if offset >= 188 { continue; }
-            let cc = packet[3] & 15;
-            if self.continuity == Some(cc) { continue; }
-            if self.continuity.is_some_and(|prev| cc != (prev + 1) & 15) {
-                self.section.clear();
-            }
-            self.continuity = Some(cc);
-            let payload = &packet[offset..];
-            if packet[1] & 0x40 != 0 {
-                let pointer = payload[0] as usize;
-                if pointer + 1 > payload.len() { self.section.clear(); continue; }
-                self.append(&payload[1..1 + pointer]);
-                self.section.clear();
-                self.append(&payload[1 + pointer..]);
-            } else if !self.section.is_empty() {
-                self.append(payload);
-            }
         }
-        self.packets.drain(..pos);
+        self.packets.extend_from_slice(&data[pos..]);
+    }
+
+    fn feed_packet(&mut self, packet: &[u8]) {
+        if ((packet[1] as u16 & 0x1f) << 8 | packet[2] as u16) != 0x11 { return; }
+        let control = (packet[3] >> 4) & 3;
+        if control != 1 && control != 3 { return; }
+        let offset = if control == 3 { 5 + packet[4] as usize } else { 4 };
+        if offset >= 188 { return; }
+        let cc = packet[3] & 15;
+        if self.continuity == Some(cc) { return; }
+        if self.continuity.is_some_and(|prev| cc != (prev + 1) & 15) {
+            self.section.clear();
+        }
+        self.continuity = Some(cc);
+        let payload = &packet[offset..];
+        if packet[1] & 0x40 != 0 {
+            let pointer = payload[0] as usize;
+            if pointer + 1 > payload.len() { self.section.clear(); return; }
+            self.append(&payload[1..1 + pointer]);
+            self.section.clear();
+            self.append(&payload[1 + pointer..]);
+        } else if !self.section.is_empty() {
+            self.append(payload);
+        }
     }
 
     fn append(&mut self, mut data: &[u8]) {

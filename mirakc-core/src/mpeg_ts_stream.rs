@@ -74,21 +74,37 @@ where
                 }
                 None => break,
             };
-            pending.extend_from_slice(&chunk);
+            let mut data = chunk.as_ref();
             let mut output = BytesMut::new();
+            while !pending.is_empty() {
+                let n = (188 - pending.len()).min(data.len());
+                pending.extend_from_slice(&data[..n]);
+                data = &data[n..];
+                if pending.len() < 188 { break; }
+                if pending[0] != 0x47 {
+                    let skip = pending.iter().position(|byte| *byte == 0x47).unwrap_or(188);
+                    let _ = pending.split_to(skip);
+                    continue;
+                }
+                let pid = ((pending[1] as u16 & 0x1f) << 8) | pending[2] as u16;
+                if pids.contains(&pid) {
+                    output.extend_from_slice(&pending);
+                }
+                pending.clear();
+            }
             let mut pos = 0;
-            while pending.len() - pos >= 188 {
-                if pending[pos] != 0x47 {
+            while data.len() - pos >= 188 {
+                if data[pos] != 0x47 {
                     pos += 1;
                     continue;
                 }
-                let pid = ((pending[pos + 1] as u16 & 0x1f) << 8) | pending[pos + 2] as u16;
+                let pid = ((data[pos + 1] as u16 & 0x1f) << 8) | data[pos + 2] as u16;
                 if pids.contains(&pid) {
-                    output.extend_from_slice(&pending[pos..pos + 188]);
+                    output.extend_from_slice(&data[pos..pos + 188]);
                 }
                 pos += 188;
             }
-            let _ = pending.split_to(pos);
+            pending.extend_from_slice(&data[pos..]);
             if !output.is_empty() {
                 if let Err(err) = writer.write_all(&output).await {
                     if err.kind() == io::ErrorKind::BrokenPipe {
