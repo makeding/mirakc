@@ -182,9 +182,10 @@ cache-dir = "/path/to/epg/cache"
 
 ## epg.yield-to-playback
 
-When enabled, automatic service scans and schedule collection release their
-tuners while playback or recording is active and resume when those streams
-finish. Explicit service scans are unaffected. The default is `false`.
+When enabled, automatic service scans release their tuners while playback or
+recording is active. Schedule collection can share an active local TS tuner;
+other channels wait until playback or recording finishes. Explicit service
+scans are unaffected. The default is `false`.
 
 ## server.addrs
 

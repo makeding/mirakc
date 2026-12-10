@@ -616,6 +616,22 @@ impl Handler<UnregisterEmitter> for TunerManager {
 #[reply(Vec<MirakurunTuner>)]
 pub struct QueryTuners;
 
+#[derive(Message)]
+#[reply(Vec<EpgChannel>)]
+pub(crate) struct QueryForegroundChannels;
+
+#[async_trait]
+impl Handler<QueryForegroundChannels> for TunerManager {
+    async fn handle(&mut self, _msg: QueryForegroundChannels, _ctx: &mut Context<Self>) -> Vec<EpgChannel> {
+        self.tuners.iter().filter_map(|tuner| match &tuner.activity {
+            TunerActivity::Active(session) if session.subscribers.values().any(|user| {
+                !matches!(user.info, TunerUserInfo::Job(_) | TunerUserInfo::OnairProgramTracker(_))
+            }) => Some(session.channel.clone()),
+            _ => None,
+        }).collect()
+    }
+}
+
 #[async_trait]
 impl Handler<QueryTuners> for TunerManager {
     async fn handle(
@@ -1226,9 +1242,7 @@ impl TunerSession {
     }
 
     fn is_reuseable(&self, channel: &EpgChannel) -> bool {
-        self.channel.source == channel.source && self.channel.channel_type == channel.channel_type && self.channel.channel == channel.channel
-            && self.channel.upstream_type == channel.upstream_type && self.channel.upstream_channel == channel.upstream_channel
-            && self.channel.stream_format == channel.stream_format
+        crate::epg::same_tuner_stream(&self.channel, channel)
     }
 
     fn subscribe(&mut self, user: &TunerUser) -> TunerSubscription {
@@ -2236,6 +2250,13 @@ pub(crate) mod stub {
     #[async_trait]
     impl Call<QueryTuners> for TunerManagerStub {
         async fn call(&self, _msg: QueryTuners) -> actlet::Result<<QueryTuners as Message>::Reply> {
+            Ok(vec![])
+        }
+    }
+
+    #[async_trait]
+    impl Call<QueryForegroundChannels> for TunerManagerStub {
+        async fn call(&self, _msg: QueryForegroundChannels) -> actlet::Result<Vec<EpgChannel>> {
             Ok(vec![])
         }
     }

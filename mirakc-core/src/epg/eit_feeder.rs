@@ -26,6 +26,7 @@ where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
     T: Call<QueryTuners>,
+    T: Call<QueryForegroundChannels>,
     T: TriggerFactory<StopStreaming>,
     E: Clone + Send + Sync + 'static,
     E: Call<QueryServices>,
@@ -84,6 +85,7 @@ where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
     T: Call<QueryTuners>,
+    T: Call<QueryForegroundChannels>,
     T: TriggerFactory<StopStreaming>,
     E: Clone + Send + Sync + 'static,
     E: Call<QueryServices>,
@@ -116,6 +118,7 @@ where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
     T: Call<QueryTuners>,
+    T: Call<QueryForegroundChannels>,
     T: TriggerFactory<StopStreaming>,
     E: Clone + Send + Sync + 'static,
     E: Call<QueryServices>,
@@ -153,6 +156,7 @@ where
     T: Clone,
     T: Call<StartStreaming>,
     T: Call<QueryTuners>,
+    T: Call<QueryForegroundChannels>,
     T: TriggerFactory<StopStreaming>,
     E: Emit<FlushSchedule>,
     E: Emit<PrepareSchedule>,
@@ -181,18 +185,28 @@ where
     }
 
     pub async fn collect_schedules<C: Spawn>(self, ctx: &C) -> Result<(), Error> {
-        for channel in self.channels.iter() {
+        let mut pending: Vec<&EpgChannel> = self.channels.iter().collect();
+        while !pending.is_empty() {
+            let foreground = if self.yield_to_playback {
+                self.tuner_manager.call(QueryForegroundChannels).await?
+            } else {
+                Vec::new()
+            };
+            let index = if foreground.is_empty() {
+                Some(0)
+            } else {
+                pending.iter().position(|channel| can_share_with_playback(channel, &foreground))
+            };
+            let Some(index) = index else {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            };
+            let channel = pending[index];
             let command = match channel.stream_format {
                 crate::config::StreamFormat::Ts => &self.command,
                 crate::config::StreamFormat::Tlv => &self.tlv_command,
             };
-            loop {
-                if self.yield_to_playback {
-                    while playback_active(&self.tuner_manager).await? {
-                        tokio::time::sleep(Duration::from_secs(2)).await;
-                    }
-                }
-                if Self::collect_eits_in_channel(
+            match Self::collect_eits_in_channel(
                     channel,
                     command,
                     self.timeout,
@@ -200,9 +214,13 @@ where
                     &self.tuner_manager,
                     &self.epg,
                     ctx,
-                ).await? {
-                    break;
+                ).await {
+                Ok(true) => { pending.remove(index); }
+                Ok(false) => {}
+                Err(Error::TunerUnavailable) if self.yield_to_playback => {
+                    tokio::time::sleep(Duration::from_secs(2)).await;
                 }
+                Err(err) => return Err(err),
             }
         }
         Ok(())
@@ -316,7 +334,8 @@ where
                     break;
                 }
                 _ = check_playback.tick(), if yield_to_playback => {
-                    if playback_active(tuner_manager).await? {
+                    let foreground = tuner_manager.call(QueryForegroundChannels).await?;
+                    if !foreground.is_empty() && !can_share_with_playback(channel, &foreground) {
                         interrupted = true;
                         break;
                     }
@@ -346,6 +365,12 @@ where
 
         Ok(!interrupted)
     }
+}
+
+fn can_share_with_playback(channel: &EpgChannel, foreground: &[EpgChannel]) -> bool {
+    channel.source.is_none()
+        && channel.stream_format == crate::config::StreamFormat::Ts
+        && foreground.iter().any(|active| same_tuner_stream(channel, active))
 }
 
 #[cfg(test)]

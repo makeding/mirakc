@@ -54,6 +54,12 @@ async fn playback_active<T: Call<QueryTuners>>(tuner_manager: &T) -> actlet::Res
     }))
 }
 
+pub(crate) fn same_tuner_stream(a: &EpgChannel, b: &EpgChannel) -> bool {
+    a.source == b.source && a.channel_type == b.channel_type && a.channel == b.channel
+        && a.upstream_type == b.upstream_type && a.upstream_channel == b.upstream_channel
+        && a.stream_format == b.stream_format
+}
+
 pub struct Epg<T> {
     config: Arc<Config>,
     tuner_manager: T,
@@ -457,6 +463,7 @@ where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
     T: Call<QueryTuners>,
+    T: Call<QueryForegroundChannels>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn started(&mut self, ctx: &mut Context<Self>) {
@@ -560,6 +567,7 @@ where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
     T: Call<QueryTuners>,
+    T: Call<QueryForegroundChannels>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(&mut self, msg: UpdateRemoteServices, _ctx: &mut Context<Self>) {
@@ -589,6 +597,7 @@ where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
     T: Call<QueryTuners>,
+    T: Call<QueryForegroundChannels>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(&mut self, msg: UpdateRemotePrograms, _ctx: &mut Context<Self>) {
@@ -608,6 +617,7 @@ where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
     T: Call<QueryTuners>,
+    T: Call<QueryForegroundChannels>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(&mut self, _msg: SaveRemotePrograms, _ctx: &mut Context<Self>) {
@@ -631,6 +641,7 @@ where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
     T: Call<QueryTuners>,
+    T: Call<QueryForegroundChannels>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(
@@ -695,6 +706,7 @@ where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
     T: Call<QueryTuners>,
+    T: Call<QueryForegroundChannels>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(
@@ -733,6 +745,7 @@ where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
     T: Call<QueryTuners>,
+    T: Call<QueryForegroundChannels>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(
@@ -759,6 +772,7 @@ where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
     T: Call<QueryTuners>,
+    T: Call<QueryForegroundChannels>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(
@@ -788,6 +802,7 @@ where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
     T: Call<QueryTuners>,
+    T: Call<QueryForegroundChannels>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(
@@ -817,6 +832,7 @@ where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
     T: Call<QueryTuners>,
+    T: Call<QueryForegroundChannels>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(&mut self, msg: QueryProgramWindow, _ctx: &mut Context<Self>) -> <QueryProgramWindow as Message>::Reply {
@@ -840,6 +856,7 @@ where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
     T: Call<QueryTuners>,
+    T: Call<QueryForegroundChannels>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(
@@ -866,6 +883,7 @@ where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
     T: Call<QueryTuners>,
+    T: Call<QueryForegroundChannels>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(
@@ -895,6 +913,7 @@ where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
     T: Call<QueryTuners>,
+    T: Call<QueryForegroundChannels>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(&mut self, msg: UpdateServices, _ctx: &mut Context<Self>) {
@@ -916,6 +935,7 @@ where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
     T: Call<QueryTuners>,
+    T: Call<QueryForegroundChannels>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(&mut self, msg: UpdateClocks, _ctx: &mut Context<Self>) {
@@ -937,6 +957,7 @@ where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
     T: Call<QueryTuners>,
+    T: Call<QueryForegroundChannels>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(&mut self, msg: PrepareSchedule, _ctx: &mut Context<Self>) {
@@ -958,6 +979,7 @@ where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
     T: Call<QueryTuners>,
+    T: Call<QueryForegroundChannels>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(&mut self, msg: UpdateSchedule, _ctx: &mut Context<Self>) {
@@ -987,6 +1009,7 @@ where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
     T: Call<QueryTuners>,
+    T: Call<QueryForegroundChannels>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(&mut self, msg: FlushSchedule, _ctx: &mut Context<Self>) {
@@ -1006,6 +1029,7 @@ where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
     T: Call<QueryTuners>,
+    T: Call<QueryForegroundChannels>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(&mut self, _msg: SaveSchedules, _ctx: &mut Context<Self>) {
@@ -1030,6 +1054,7 @@ where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
     T: Call<QueryTuners>,
+    T: Call<QueryForegroundChannels>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(
@@ -1097,6 +1122,7 @@ where
     T: Clone + Send + Sync + 'static,
     T: Call<StartStreaming>,
     T: Call<QueryTuners>,
+    T: Call<QueryForegroundChannels>,
     T: TriggerFactory<StopStreaming>,
 {
     async fn handle(&mut self, msg: UnregisterEmitter, _ctx: &mut Context<Self>) {
