@@ -93,7 +93,7 @@ impl SdtParser {
 
     fn save_mapping(&self) {
         let s = &self.section;
-        if s.len() < 15 || s[0] != 0x42 || s[5] & 1 == 0 { return; }
+        if s.len() < 15 || !matches!(s[0], 0x42 | 0x46) || s[5] & 1 == 0 { return; }
         let mut crc = 0xffff_ffffu32;
         for byte in s {
             crc ^= (*byte as u32) << 24;
