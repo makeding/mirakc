@@ -10,6 +10,7 @@ pub mod epg;
 pub mod error;
 pub mod file_util;
 pub mod filter;
+pub mod gguide;
 pub mod models;
 pub mod mpeg_ts_stream;
 pub mod onair;
