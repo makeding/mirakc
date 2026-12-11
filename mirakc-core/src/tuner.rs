@@ -74,6 +74,7 @@ impl fmt::Display for TunerSubscriptionId {
 
 pub struct TunerManager {
     config: Arc<Config>,
+    gguide: Option<crate::gguide::manager::Manager>,
     tuners: Vec<Tuner>,
     event_emitters: EmitterRegistry<Event>,
     tuner_available: EmitterRegistry<TunerAvailable>,
@@ -139,11 +140,17 @@ impl TunerManager {
     pub fn new(config: Arc<Config>) -> Self {
         TunerManager {
             config,
+            gguide: None,
             tuners: Vec::new(),
             event_emitters: Default::default(),
             tuner_available: Default::default(),
             stopping: false,
         }
+    }
+
+    pub fn with_gguide(mut self, manager: Option<crate::gguide::manager::Manager>) -> Self {
+        self.gguide = manager;
+        self
     }
 
     fn load_tuners(&mut self) {
@@ -725,6 +732,13 @@ impl Handler<StartStreaming> for TunerManager {
         if msg.channel.source.is_none() && msg.channel.stream_format == crate::config::StreamFormat::Ts {
             if let Some(cache_dir) = &self.config.epg.cache_dir {
                 subscription.broadcaster.emit(StartLogoCollector(cache_dir.clone())).await;
+            }
+        }
+
+        if msg.channel.channel_type == ChannelType::GR && msg.channel.stream_format == crate::config::StreamFormat::Ts
+            && !matches!(&msg.user.info, TunerUserInfo::Job(_) | TunerUserInfo::OnairProgramTracker(_)) {
+            if let Some(manager) = &self.gguide {
+                subscription.broadcaster.emit(StartGGuideCollector { manager: manager.clone(), channel: msg.channel.clone() }).await;
             }
         }
 

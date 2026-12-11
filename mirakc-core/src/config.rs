@@ -133,6 +133,8 @@ pub struct Config {
     #[serde(default)]
     pub epg: EpgConfig,
     #[serde(default)]
+    pub gguide: Option<GGuideConfig>,
+    #[serde(default)]
     pub server: ServerConfig,
     #[serde(default)]
     pub channels: Vec<ChannelConfig>,
@@ -155,6 +157,24 @@ pub struct Config {
     pub onair_program_trackers: IndexMap<String, OnairProgramTrackerConfig>,
     #[serde(default)]
     pub resource: ResourceConfig,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct GGuideConfig {
+    pub cache_dir: PathBuf,
+    #[serde(default = "GGuideConfig::default_auto")]
+    pub auto: bool,
+    #[serde(default = "GGuideConfig::default_max_storage_bytes")]
+    pub max_storage_bytes: u64,
+    #[serde(default = "GGuideConfig::default_duration_seconds")]
+    pub duration_seconds: u64,
+}
+
+impl GGuideConfig {
+    fn default_auto() -> bool { true }
+    fn default_max_storage_bytes() -> u64 { 256 * 1024 * 1024 }
+    fn default_duration_seconds() -> u64 { 1800 }
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

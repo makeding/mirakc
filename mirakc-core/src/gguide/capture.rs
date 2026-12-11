@@ -20,16 +20,20 @@ pub struct Source {
     pub module_id: u16,
     pub module_version: u8,
     pub module_hash: String,
+    pub module_name: Option<String>,
     pub record_offset: usize,
     pub record_type: u8,
     pub image_offset: usize,
-    pub received_at: i64,
+    pub metadata_hex: String,
+    pub first_received_at: i64,
+    pub last_received_at: i64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Asset {
     pub id: String,
+    pub size: usize,
     pub image: images::Image,
     pub sources: Vec<Source>,
 }
@@ -40,6 +44,7 @@ pub struct Fact<T> {
     pub channel_type: String,
     pub channel: String,
     pub service_id: u16,
+    pub first_received_at: i64,
     pub received_at: i64,
     pub value: T,
 }
@@ -88,6 +93,19 @@ impl Capture {
                 self.seen.len() <= 8192,
                 "G Guide module count limit exceeded"
             );
+            let module_name = if module.data.len() >= 15
+                && module.data[4..15]
+                    .iter()
+                    .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit())
+            {
+                Some(format!(
+                    "{}.{}",
+                    String::from_utf8_lossy(&module.data[4..12]),
+                    String::from_utf8_lossy(&module.data[12..15])
+                ))
+            } else {
+                None
+            };
             for record in decoder::decode_records(&module.data)? {
                 let mut images = images::extract(&record.plaintext, record.offset, record.kind);
                 if record.kind == 0x56 {
@@ -97,17 +115,24 @@ impl Capture {
                     channel_type: self.channel_type.clone(),
                     channel: self.channel.clone(),
                     service_id: module.service_id,
+                    first_received_at: received_at,
                     received_at,
                     value,
                 };
                 if let Some(binding) = bindings::parse(record.kind, &record.plaintext, &images) {
                     self.publication.bindings.push(fact(binding));
                 }
+                if record.kind == 0xdf {
+                    for binding in bindings::parse_obj12_index(&record.plaintext) {
+                        self.publication.bindings.push(fact(binding));
+                    }
+                }
                 for value in index::parse(record.kind, &record.metadata, &record.plaintext) {
                     self.publication.index.push(Fact {
                         channel_type: self.channel_type.clone(),
                         channel: self.channel.clone(),
                         service_id: module.service_id,
+                        first_received_at: received_at,
                         received_at,
                         value,
                     });
@@ -119,6 +144,7 @@ impl Capture {
                         channel_type: self.channel_type.clone(),
                         channel: self.channel.clone(),
                         service_id: module.service_id,
+                        first_received_at: received_at,
                         received_at,
                         value,
                     });
@@ -134,10 +160,17 @@ impl Capture {
                         module_id: module.module_id,
                         module_version: module.version,
                         module_hash: module_hash.clone(),
+                        module_name: module_name.clone(),
                         record_offset: image.record_offset,
                         record_type: image.record_type,
                         image_offset: image.image_offset,
-                        received_at,
+                        metadata_hex: record
+                            .metadata
+                            .iter()
+                            .map(|byte| format!("{byte:02x}"))
+                            .collect(),
+                        first_received_at: received_at,
+                        last_received_at: received_at,
                     };
                     self.publication
                         .assets
@@ -145,6 +178,7 @@ impl Capture {
                         .and_modify(|asset| asset.sources.push(source.clone()))
                         .or_insert(Asset {
                             id,
+                            size: image.data.len(),
                             image,
                             sources: vec![source],
                         });

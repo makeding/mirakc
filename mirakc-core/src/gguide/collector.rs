@@ -17,6 +17,7 @@ pub async fn collect<T>(
     channel: &ChannelConfig,
     service_id: Option<u16>,
     duration: Duration,
+    publication: tokio::sync::mpsc::Sender<Publication>,
 ) -> anyhow::Result<Publication>
 where
     T: Call<StartStreaming> + TriggerFactory<StopStreaming>,
@@ -39,9 +40,20 @@ where
         service_id,
     );
     let deadline = tokio::time::Instant::now() + duration;
-    while let Ok(Some(chunk)) = tokio::time::timeout_at(deadline, stream.next()).await {
-        let chunk = chunk?;
-        capture.write(&chunk, chrono::Utc::now().timestamp_millis())?;
+    let mut interval = tokio::time::interval(Duration::from_secs(2));
+    interval.tick().await;
+    loop {
+        tokio::select! {
+            chunk = stream.next() => match chunk {
+                Some(chunk) => capture.write(&chunk?, chrono::Utc::now().timestamp_millis())?,
+                None => break,
+            },
+            _ = interval.tick() => {
+                let data = std::mem::take(&mut capture.publication);
+                publication.send(data).await?;
+            },
+            _ = tokio::time::sleep_until(deadline) => break,
+        }
     }
     Ok(capture.publication)
 }

@@ -8,4 +8,6 @@ pub mod collector;
 pub mod decoder;
 pub mod images;
 pub mod index;
+pub mod manager;
 pub mod reception;
+pub mod store;

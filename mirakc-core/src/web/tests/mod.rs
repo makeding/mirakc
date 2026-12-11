@@ -1983,6 +1983,7 @@ fn create_app(test_config: &HashMap<&'static str, String>) -> Router {
             recording_manager: RecordingManagerStub,
             timeshift_manager: TimeshiftManagerStub,
             onair_manager: OnairProgramManagerStub,
+            gguide: None,
             spawner: actlet::stubs::Context::default(),
         }))
 }

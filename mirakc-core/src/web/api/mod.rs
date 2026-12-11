@@ -28,6 +28,7 @@ use super::qs::Qs;
 use super::server_name;
 
 mod channels;
+mod gguide;
 mod iptv;
 mod onair;
 mod programs;
@@ -99,6 +100,11 @@ where
     // we don't allocate a tuner for the request.
 
     let mut router = Router::new()
+        .route("/gguide", routing::get(gguide::status).put(gguide::set_enabled).delete(gguide::clear))
+        .route("/gguide/assets", routing::get(gguide::assets::<E>))
+        .route("/gguide/assets/{id}", routing::get(gguide::asset))
+        .route("/gguide/bindings", routing::get(gguide::bindings))
+        .route("/gguide/collections", routing::post(gguide::collect::<T>))
         .route("/version", routing::get(version::get))
         .route("/status", routing::get(status::get))
         .route("/tuners", routing::get(tuners::list))

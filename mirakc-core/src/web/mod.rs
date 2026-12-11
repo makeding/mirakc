@@ -56,6 +56,7 @@ pub async fn serve<T, E, R, S, O, W>(
     recording_manager: R,
     timeshift_manager: S,
     onair_manager: O,
+    gguide: Option<crate::gguide::manager::Manager>,
     spawner: W,
 ) -> Result<(), Error>
 where
@@ -114,6 +115,9 @@ where
     W: Clone + Send + Sync + 'static,
     W: Spawn,
 {
+    if let (Some(manager), Some(settings)) = (&gguide, &config.gguide) {
+        if settings.auto { manager.start_scheduler(tuner_manager.clone(), config.channels.clone()); }
+    }
     let app = build_app(config.clone()).with_state(Arc::new(AppState {
         config: config.clone(),
         string_table,
@@ -122,6 +126,7 @@ where
         recording_manager,
         timeshift_manager,
         onair_manager,
+        gguide,
         spawner: spawner.clone(),
     }));
 
@@ -242,7 +247,16 @@ struct AppState<T, E, R, S, O, W> {
     recording_manager: R,
     timeshift_manager: S,
     onair_manager: O,
+    gguide: Option<crate::gguide::manager::Manager>,
     spawner: W,
+}
+
+struct GGuideExtractor(Option<crate::gguide::manager::Manager>);
+
+impl<T, E, R, S, O, W> FromRef<Arc<AppState<T, E, R, S, O, W>>> for GGuideExtractor {
+    fn from_ref(state: &Arc<AppState<T, E, R, S, O, W>>) -> Self {
+        Self(state.gguide.clone())
+    }
 }
 
 struct ConfigExtractor(Arc<Config>);

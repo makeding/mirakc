@@ -34,6 +34,14 @@ pub enum IndexValue {
         network_id: u16,
         service_id: u16,
     },
+    Schedule {
+        id: String,
+        gcn: u16,
+        program_key: String,
+        name: Option<String>,
+        start_at: i64,
+        duration: Option<u64>,
+    },
 }
 
 fn hex(data: &[u8]) -> String {
@@ -66,7 +74,9 @@ fn entries(data: &[u8], mut pos: usize) -> Vec<&[u8]> {
 
 pub fn parse(kind: u8, metadata: &[u8], data: &[u8]) -> Vec<IndexValue> {
     let mut values = Vec::new();
-    if kind == 0xf3 {
+    if kind == 0x51 {
+        values.extend(parse_schedule(metadata, data));
+    } else if kind == 0xf3 {
         for entry in entries(data, 0) {
             if entry.len() < 3 {
                 continue;
@@ -156,6 +166,65 @@ pub fn parse(kind: u8, metadata: &[u8], data: &[u8]) -> Vec<IndexValue> {
     values
 }
 
+fn parse_schedule(metadata: &[u8], data: &[u8]) -> Vec<IndexValue> {
+    if metadata.len() < 4 {
+        return Vec::new();
+    }
+    let gcn = word(metadata);
+    let mjd = word(&metadata[2..]).wrapping_sub(0x4213);
+    let midnight = (i64::from(mjd) - 40587) * 86_400_000 - 9 * 3_600_000;
+    let mut entries = Vec::new();
+    let mut pos = 0;
+    while pos < data.len() {
+        let mut len = 0usize;
+        loop {
+            let Some(&byte) = data.get(pos) else {
+                return Vec::new();
+            };
+            pos += 1;
+            len += byte as usize;
+            if byte != 0xff {
+                break;
+            }
+        }
+        if len == 0 {
+            break;
+        }
+        if len < 8 || pos + len > data.len() {
+            return Vec::new();
+        }
+        let entry = &data[pos..pos + len];
+        if 8 + entry[7] as usize > entry.len() {
+            return Vec::new();
+        }
+        entries.push(entry);
+        pos += len;
+    }
+    entries
+        .iter()
+        .enumerate()
+        .filter_map(|(i, entry)| {
+            if entry[4..7] == [0xff, 0xff, 0xff] {
+                return None;
+            }
+            let program_key = hex(&entry[4..7]);
+            let start_at = midnight + i64::from(i16::from_be_bytes([entry[0], entry[1]])) * 60_000;
+            let duration = entries
+                .get(i + 1)
+                .map(|next| u64::from(word(next).wrapping_sub(word(entry))) * 60_000);
+            let decoded = arib::text::decode(&entry[8..8 + entry[7] as usize]);
+            Some(IndexValue::Schedule {
+                id: format!("{gcn}:{program_key}"),
+                gcn,
+                program_key,
+                name: (!decoded.is_empty()).then_some(decoded),
+                start_at,
+                duration,
+            })
+        })
+        .collect()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ProgramAssociation {
@@ -163,6 +232,12 @@ pub struct ProgramAssociation {
     pub network_id: u16,
     pub service_id: u16,
     pub program_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub start_at: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration: Option<u64>,
 }
 
 // Associate only the observed media -> switch -> programme chain, within the
@@ -248,11 +323,27 @@ pub fn resolve(
                         else {
                             continue;
                         };
+                        let schedule = scoped.iter().find_map(|f| match &f.value {
+                            IndexValue::Schedule {
+                                gcn: schedule_gcn,
+                                program_key: schedule_key,
+                                name,
+                                start_at,
+                                duration,
+                                ..
+                            } if schedule_gcn == gcn && schedule_key == program_key => {
+                                Some((name.clone(), *start_at, *duration))
+                            }
+                            _ => None,
+                        });
                         let association = ProgramAssociation {
                             program_ggid: id.clone(),
                             network_id,
                             service_id,
                             program_key: program_key.clone(),
+                            name: schedule.as_ref().and_then(|(name, _, _)| name.clone()),
+                            start_at: schedule.as_ref().map(|(_, start, _)| *start),
+                            duration: schedule.and_then(|(_, _, duration)| duration),
                         };
                         for member in &binding.value.members {
                             if let Some(asset_id) = &member.asset_id {

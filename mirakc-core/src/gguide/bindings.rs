@@ -262,6 +262,20 @@ pub fn parse(kind: u8, plaintext: &[u8], images: &[Image]) -> Option<Binding> {
                 })
                 .collect();
             if members.is_empty() {
+                let text = if role == "detailText" {
+                    let envelope = b"\x01\x0a\x0adetail.gss\x00";
+                    entries
+                        .iter()
+                        .find(|entry| entry.tag == 3)
+                        .and_then(|entry| entry.payload.strip_prefix(envelope))
+                        .and_then(|content| {
+                            encoding_rs::SHIFT_JIS
+                                .decode_without_bom_handling_and_without_replacement(content)
+                        })
+                        .map(|text| text.into_owned())
+                } else {
+                    None
+                };
                 members.push(Member {
                     role: role.into(),
                     object_id: Some(object_id),
@@ -270,7 +284,7 @@ pub fn parse(kind: u8, plaintext: &[u8], images: &[Image]) -> Option<Binding> {
                     mime_type: None,
                     image_offset: None,
                     order: (role == "top").then_some(slot as usize),
-                    text: None,
+                    text,
                 });
             }
             Some(Binding {
@@ -284,4 +298,68 @@ pub fn parse(kind: u8, plaintext: &[u8], images: &[Image]) -> Option<Binding> {
         }
         _ => None,
     }
+}
+
+pub fn parse_obj12_index(data: &[u8]) -> Vec<Binding> {
+    let mut result = Vec::new();
+    for (needle, mime) in [
+        (
+            b"Image/G-Guide-OBJ12-PNG".as_slice(),
+            "Image/G-Guide-OBJ12-PNG",
+        ),
+        (
+            b"Image/G-Guide-OBJ12-JPEG".as_slice(),
+            "Image/G-Guide-OBJ12-JPEG",
+        ),
+    ] {
+        for (at, _) in data
+            .windows(needle.len())
+            .enumerate()
+            .filter(|(_, value)| *value == needle)
+        {
+            let offset = at + needle.len();
+            if at < 12 || offset >= data.len() {
+                continue;
+            }
+            let end = offset + 1 + data[offset] as usize;
+            if data[offset] == 0 || end + 4 > data.len() {
+                continue;
+            }
+            let Ok(uri) = std::str::from_utf8(&data[offset + 1..end]) else {
+                continue;
+            };
+            let Some((id, name)) = uri.strip_prefix("/OBJ12:").and_then(|s| s.split_once('/'))
+            else {
+                continue;
+            };
+            if name.is_empty()
+                || !name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+            {
+                continue;
+            }
+            let Ok(object_id) = id.parse() else {
+                continue;
+            };
+            result.push(Binding {
+                kind: "obj12".into(),
+                object_id,
+                members: vec![Member {
+                    role: "media".into(),
+                    object_id: None,
+                    asset_id: None,
+                    uri: Some(uri.into()),
+                    mime_type: Some(mime.into()),
+                    image_offset: None,
+                    order: None,
+                    text: None,
+                }],
+                start_raw: None,
+                end_raw: None,
+                raw_controls: String::new(),
+            });
+        }
+    }
+    result
 }

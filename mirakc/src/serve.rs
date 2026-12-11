@@ -33,9 +33,10 @@ pub async fn main(config: Arc<config::Config>) {
 
 async fn serve(config: Arc<config::Config>, system: &System) -> Result<(), error::Error> {
     let string_table = string_table::load(&config.resource.strings_yaml);
+    let gguide = config.gguide.as_ref().map(gguide::manager::Manager::open).transpose()?;
 
     let tuner_manager = system
-        .spawn_actor(tuner::TunerManager::new(config.clone()))
+        .spawn_actor(tuner::TunerManager::new(config.clone()).with_gguide(gguide.clone()))
         .await;
 
     let epg = system
@@ -75,6 +76,7 @@ async fn serve(config: Arc<config::Config>, system: &System) -> Result<(), error
         recording_manager,
         timeshift_manager,
         onair_manager,
+        gguide,
         system.spawner(),
     )
     .await

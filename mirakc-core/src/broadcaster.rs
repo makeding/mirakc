@@ -65,6 +65,7 @@ pub struct Broadcaster {
     stream_bound: bool,
     rebuild_mode: bool,
     logo_chunks: Option<mpsc::Sender<Bytes>>,
+    gguide_chunks: Option<mpsc::Sender<Bytes>>,
 }
 
 impl Broadcaster {
@@ -83,6 +84,7 @@ impl Broadcaster {
             stream_bound: false,
             rebuild_mode: crate::timeshift::is_rebuild_mode(),
             logo_chunks: None,
+            gguide_chunks: None,
         }
     }
 
@@ -109,6 +111,7 @@ impl Broadcaster {
             subscriber.sender = None;
         }
         self.stream_bound = false;
+        self.gguide_chunks = None;
     }
 
     fn subscribe(&mut self, id: SubscriberId, max_stuck_time: Duration) -> BroadcasterStream {
@@ -127,6 +130,9 @@ impl Broadcaster {
     fn broadcast(&mut self, chunk: Bytes) {
         if let Some(collector) = &self.logo_chunks {
             let _ = collector.try_send(chunk.clone());
+        }
+        if self.gguide_chunks.as_ref().is_some_and(|collector| collector.try_send(chunk.clone()).is_err()) {
+            self.gguide_chunks = None;
         }
         let chunk_size = chunk.len();
         let active_subscribers = self
@@ -292,6 +298,21 @@ impl Handler<Unsubscribe> for Broadcaster {
 
 #[derive(Message)]
 pub struct StartLogoCollector(pub std::path::PathBuf);
+
+#[derive(Message)]
+pub struct StartGGuideCollector {
+    pub manager: crate::gguide::manager::Manager,
+    pub channel: crate::epg::EpgChannel,
+}
+
+#[async_trait]
+impl Handler<StartGGuideCollector> for Broadcaster {
+    async fn handle(&mut self, msg: StartGGuideCollector, _ctx: &mut Context<Self>) {
+        if self.gguide_chunks.as_ref().is_none_or(|sender| sender.is_closed()) {
+            self.gguide_chunks = msg.manager.start_passive(msg.channel).await;
+        }
+    }
+}
 
 #[async_trait]
 impl Handler<StartLogoCollector> for Broadcaster {
