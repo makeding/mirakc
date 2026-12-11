@@ -38,6 +38,7 @@ suitable for your environment.
 | PROPERTY                                 | DEFAULT                           |
 |------------------------------------------|-----------------------------------|
 | [epg.cache-dir]                          | `None`                            |
+| [epg.fast-satellite-scan]                | `true`                            |
 | [server.addrs]                           | `[{http: 'localhost:40772'}]`     |
 | [server.stream-chunk-size]               | `32768` (32KiB)                   |
 | [server.stream-max-chunks]               | `1000`                            |
@@ -100,6 +101,7 @@ suitable for your environment.
 | [resource.logos]                         | `[]`                              |
 
 [epg.cache-dir]: #epgcache-dir
+[epg.fast-satellite-scan]: #epgfast-satellite-scan
 [server.addrs]: #serveraddrs
 [server.stream-chunk-size]: #serverstream-chunk-size
 [server.stream-max-chunks]: #serverstream-max-chunks
@@ -186,6 +188,12 @@ When enabled, automatic service scans release their tuners while playback or
 recording is active. Schedule collection can share an active local TS tuner;
 other channels wait until playback or recording finishes. Explicit service
 scans are unaffected. The default is `false`.
+
+## epg.fast-satellite-scan
+
+Collect BS and CS service information from the network NIT and SDT tables
+instead of tuning every configured satellite transport. The default is `true`;
+set it to `false` to scan each transport individually. ISDB-S3 is unaffected.
 
 ## server.addrs
 

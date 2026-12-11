@@ -349,7 +349,7 @@ impl Config {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[derive(Clone, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 #[serde(deny_unknown_fields)]
 pub struct EpgConfig {
@@ -357,6 +357,16 @@ pub struct EpgConfig {
     pub cache_dir: Option<PathBuf>,
     #[serde(default)]
     pub yield_to_playback: bool,
+    #[serde(default = "default_fast_satellite_scan")]
+    pub fast_satellite_scan: bool,
+}
+
+fn default_fast_satellite_scan() -> bool { true }
+
+impl Default for EpgConfig {
+    fn default() -> Self {
+        Self { cache_dir: None, yield_to_playback: false, fast_satellite_scan: true }
+    }
 }
 
 impl EpgConfig {
@@ -1981,6 +1991,7 @@ mod tests {
             EpgConfig {
                 cache_dir: Some("/path/to/epg".into()),
                 yield_to_playback: false,
+                fast_satellite_scan: true,
             }
         );
 

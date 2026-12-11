@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -48,10 +49,67 @@ where
     ) -> anyhow::Result<Option<Vec<(EpgChannel, Option<IndexMap<ServiceId, EpgService>>)>>>
     {
         let mut results = Vec::new();
+        let mut satellite_networks: HashMap<ChannelType, Vec<NetworkTransport>> = HashMap::new();
+        let cached_services: Vec<(ServiceId, EpgService)> = self.config.epg.cache_dir.as_ref()
+            .and_then(|path| std::fs::read(path.join("services.json")).ok())
+            .and_then(|data| serde_json::from_slice(&data).ok())
+            .unwrap_or_default();
 
         for channel in self.config.channels.iter() {
             if yield_to_playback && playback_active(&self.tuner_manager).await? {
                 return Ok(None);
+            }
+            if self.config.epg.fast_satellite_scan && channel.source.is_none()
+                && channel.stream_format == crate::config::StreamFormat::Ts
+                && matches!(channel.channel_type, ChannelType::BS | ChannelType::CS)
+            {
+                if !satellite_networks.contains_key(&channel.channel_type) {
+                    let scan = Self::scan_network(channel, self.config.jobs.scan_services.timeout,
+                        &self.tuner_manager, ctx);
+                    let transports = if yield_to_playback {
+                        tokio::select! {
+                            result = scan => result?,
+                            result = wait_for_playback(&self.tuner_manager) => {
+                                result?;
+                                return Ok(None);
+                            },
+                        }
+                    } else { scan.await? };
+                    satellite_networks.insert(channel.channel_type, transports);
+                }
+                let epg_channel: EpgChannel = channel.clone().into();
+                let explicit_tsid = channel.channel.split_once('@')
+                    .and_then(|(_, tsid)| tsid.parse::<u16>().ok());
+                let frequency = satellite_frequency(channel);
+                let transport = satellite_networks[&channel.channel_type].iter().find(|transport| {
+                    frequency == Some(transport.frequency_hz) && (explicit_tsid == Some(transport.transport_stream_id)
+                        || transport.services.iter().any(|service| {
+                            let id = ServiceId::new(transport.original_network_id.into(), service.sid.into());
+                            cached_services.iter().any(|(cached_id, cached)|
+                                *cached_id == id && cached.channel == epg_channel)
+                        }))
+                });
+                if let Some(transport) = transport.filter(|transport| !transport.services.is_empty()) {
+                    let mut map = IndexMap::new();
+                    for service in &transport.services {
+                        let sid: Sid = service.sid.into();
+                        if (!channel.services.is_empty() && !channel.services.contains(&sid))
+                            || channel.excluded_services.contains(&sid) { continue; }
+                        let ts = TsService {
+                            nid: transport.original_network_id.into(),
+                            tsid: transport.transport_stream_id.into(),
+                            sid,
+                            service_type: service.service_type,
+                            logo_id: service.logo_id,
+                            remote_control_key_id: transport.remote_control_key_id,
+                            name: service.name.clone(),
+                        };
+                        let service = EpgService::from((channel, &ts));
+                        map.insert(service.id, service);
+                    }
+                    results.push((epg_channel, Some(map)));
+                    continue;
+                }
             }
             let command = match channel.stream_format {
                 crate::config::StreamFormat::Ts => &self.config.jobs.scan_services.command,
@@ -91,6 +149,30 @@ where
         }
 
         Ok(Some(results))
+    }
+
+    async fn scan_network<C: Spawn>(channel: &ChannelConfig, timeout: Duration,
+        tuner_manager: &T, ctx: &C) -> anyhow::Result<Vec<NetworkTransport>> {
+        let user = TunerUser {
+            info: TunerUserInfo::Job(Self::LABEL.to_string()), priority: (-1).into(),
+        };
+        let stream = tuner_manager.call(StartStreaming {
+            channel: channel.clone().into(), user, stream_id: None,
+        }).await??;
+        let stop_trigger = tuner_manager.trigger(StopStreaming { id: stream.id() });
+        let mut pipeline = command_util::spawn_pipeline(
+            vec!["mirakc-arib scan-network".to_string()], stream.id(), Self::LABEL, ctx)?;
+        let (input, mut output) = pipeline.take_endpoints();
+        let (handle, _) = ctx.spawn_task(async move {
+            let _ = tokio::time::timeout(Duration::from_secs(15),
+                stream.pipe_psi(input, &[0x10, 0x11])).await;
+        }.in_current_span());
+        let mut buf = Vec::new();
+        tokio::time::timeout(timeout, output.read_to_end(&mut buf)).await??;
+        drop(stop_trigger);
+        drop(pipeline);
+        let _ = handle.await;
+        Ok(serde_json::from_slice(&buf)?)
     }
 
     async fn scan_services_in_channel<C: Spawn>(
@@ -165,6 +247,42 @@ where
             .map(|sv| EpgService::from((channel, &sv)))
             .collect())
     }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NetworkTransport {
+    original_network_id: u16,
+    transport_stream_id: u16,
+    frequency_hz: u64,
+    remote_control_key_id: u16,
+    services: Vec<NetworkService>,
+}
+
+fn satellite_frequency(channel: &ChannelConfig) -> Option<u64> {
+    let prefix = match channel.channel_type {
+        ChannelType::BS => "BS",
+        ChannelType::CS => "CS",
+        _ => return None,
+    };
+    let number: u64 = channel.channel.strip_prefix(prefix)?
+        .split(['_', '@', '-']).next()?.parse().ok()?;
+    let if_khz = match channel.channel_type {
+        ChannelType::BS if number % 2 == 1 && number <= 23 => 1_049_480 + 38_360 * (number / 2),
+        ChannelType::CS if number >= 2 && number <= 24 && number % 2 == 0 => 1_613_000 + 40_000 * (number / 2 - 1),
+        _ => return None,
+    };
+    Some((if_khz + 10_678_000) * 1000)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NetworkService {
+    sid: u16,
+    #[serde(rename = "type")]
+    service_type: u16,
+    logo_id: i16,
+    name: String,
 }
 
 async fn wait_for_playback<T: Call<QueryTuners>>(tuner_manager: &T) -> actlet::Result<()> {
