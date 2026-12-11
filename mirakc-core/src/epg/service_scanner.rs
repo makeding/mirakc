@@ -163,8 +163,9 @@ where
         let mut pipeline = command_util::spawn_pipeline(
             vec!["mirakc-arib scan-network".to_string()], stream.id(), Self::LABEL, ctx)?;
         let (input, mut output) = pipeline.take_endpoints();
+        let duration = if channel.channel_type == ChannelType::CS { 25 } else { 15 };
         let (handle, _) = ctx.spawn_task(async move {
-            let _ = tokio::time::timeout(Duration::from_secs(15),
+            let _ = tokio::time::timeout(Duration::from_secs(duration),
                 stream.pipe_psi(input, &[0x10, 0x11])).await;
         }.in_current_span());
         let mut buf = Vec::new();

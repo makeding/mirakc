@@ -132,6 +132,14 @@ struct Logo {
     id: i16,
     nid: u16,
     data: String,
+    #[serde(default)]
+    services: Vec<LogoService>,
+}
+
+#[derive(Deserialize)]
+struct LogoService {
+    nid: u16,
+    sid: u16,
 }
 
 pub(crate) async fn collect(cache_dir: PathBuf, mut chunks: mpsc::Receiver<Bytes>) -> anyhow::Result<()> {
@@ -161,6 +169,13 @@ pub(crate) async fn collect(cache_dir: PathBuf, mut chunks: mpsc::Receiver<Bytes
         let path = logos.join(format!("broadcast-{}-{}-{}.png", logo.nid, logo.id, logo.kind));
         if std::fs::read(&path).ok().as_deref() != Some(data.as_slice()) {
             crate::file_util::save_data(data.as_slice(), path);
+        }
+        for service in logo.services {
+            let path = logos.join(format!("service-{}.logo-id", service.nid as u64 * 100_000 + service.sid as u64));
+            let value = logo.id.to_string();
+            if std::fs::read_to_string(&path).ok().as_deref() != Some(value.as_str()) {
+                crate::file_util::save_data(value.as_bytes(), path);
+            }
         }
     }
     writer.abort();
