@@ -15,10 +15,12 @@ pub mod models;
 pub mod mpeg_ts_stream;
 pub mod onair;
 pub mod recording;
+mod recisdb_session;
 pub mod string_table;
 pub mod timeshift;
 pub mod tracing_ext;
 pub mod tuner;
+mod tuner_handoff;
 pub mod web;
 
 mod events;

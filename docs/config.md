@@ -1,5 +1,32 @@
 # Configuration
 
+## Persistent recisdb sessions
+
+For a local tuner whose command starts with `recisdb session`, mirakc uses
+the session control protocol to tune and start reception. A retune closes the
+previous tuner subscribers before delivering packets for the new channel. The
+session command receives control requests on stdin, returns tune status on
+file descriptor 3, and writes transport stream data on stdout.
+
+## Tuner handoff
+
+When tuner handoff is enabled, a foreground request that cannot use a free
+tuner may move an existing TS session to another compatible free tuner before
+using the released tuner. The replacement stream is buffered and aligned using
+PCR before switching; existing subscriptions remain open. If acquisition or
+synchronization fails, the original session continues and ordinary tuner
+selection applies. Dedicated tuners and non-TS streams are not moved.
+Handoff applies to local tuners. Remote tuner slots represent upstream
+allocation and do not select a specific physical upstream tuner; configure
+handoff on the upstream server for those streams.
+
+```yaml
+tuner-handoff:
+  enabled: true
+```
+
+The default is disabled.
+
 ## Remote sources
 
 `remote-sources` identifies external Mirakurun or mirakc servers. A source is

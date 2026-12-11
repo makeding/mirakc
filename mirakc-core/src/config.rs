@@ -141,6 +141,8 @@ pub struct Config {
     #[serde(default)]
     pub tuners: Vec<TunerConfig>,
     #[serde(default)]
+    pub tuner_handoff: TunerHandoffConfig,
+    #[serde(default)]
     pub filters: FiltersConfig,
     #[serde(default)]
     pub pre_filters: HashMap<String, PreFilterConfig>,
@@ -175,6 +177,13 @@ impl GGuideConfig {
     fn default_auto() -> bool { true }
     fn default_max_storage_bytes() -> u64 { 256 * 1024 * 1024 }
     fn default_duration_seconds() -> u64 { 1800 }
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(rename_all = "kebab-case", deny_unknown_fields)]
+pub struct TunerHandoffConfig {
+    #[serde(default)]
+    pub enabled: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

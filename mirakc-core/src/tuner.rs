@@ -19,6 +19,8 @@ use crate::epg::EpgChannel;
 use crate::error::Error;
 use crate::models::*;
 use crate::mpeg_ts_stream::MpegTsStream;
+use crate::recisdb_session::RecisdbSession;
+use crate::tuner_handoff;
 
 // identifiers
 
@@ -166,6 +168,7 @@ impl TunerManager {
             .enumerate()
             .map(|(i, config)| {
                 let mut tuner = Tuner::new(i, config);
+                tuner.handoff_enabled = self.config.tuner_handoff.enabled;
                 if let Some(source_id) = &config.source {
                     let source = self.config.remote_sources.iter().find(|source| &source.id == source_id)
                         .expect("remote tuner source must exist");
@@ -228,7 +231,10 @@ impl TunerManager {
         C: Spawn,
     {
         if let Some(stream_id) = stream_id {
-            let tuner = &mut self.tuners[stream_id.session_id.tuner_index];
+            let tuner = match self.tuners.iter_mut().find(|tuner| tuner.is_subscribed(stream_id)) {
+                Some(tuner) => tuner,
+                None => return Err(Error::TunerUnavailable),
+            };
             if tuner.is_subscribed(stream_id) {
                 tracing::debug!(tuner.index, %channel, %user.info, stream.id = %stream_id, "Reuse specified tuner");
                 self.event_emitters
@@ -291,6 +297,17 @@ impl TunerManager {
             return tuner.subscribe_for(user, channel, filters, ctx).await;
         }
 
+        if self.config.tuner_handoff.enabled && user.priority >= TunerUserPriority::from(0) {
+            if let Some(index) = self.handoff_for(channel, user, ctx).await {
+                let tuner = &mut self.tuners[index];
+                let filters = Self::make_filter_commands(tuner, channel, &self.config.filters.tuner_filter)?;
+                tuner.activate(channel, user.priority, filters, ctx).await?;
+                self.event_emitters.emit(Event::StatusChanged(index)).await;
+                let filters = Self::make_filter_commands(tuner, channel, &self.config.filters.tuner_filter)?;
+                return tuner.subscribe_for(user, channel, filters, ctx).await;
+            }
+        }
+
         // No available tuner at this point.
         // Grab one of lowest priority tuner.
         let found = self
@@ -330,11 +347,100 @@ impl TunerManager {
         Err(Error::TunerUnavailable)
     }
 
+    async fn handoff_for<C: Spawn>(
+        &mut self,
+        requested: &EpgChannel,
+        user: &TunerUser,
+        ctx: &C,
+    ) -> Option<usize> {
+        for source_index in 0..self.tuners.len() {
+            let source = &self.tuners[source_index];
+            if !source.is_supported_type(requested)
+                || source.is_excluded_for(requested)
+                || !matches!(source.restriction, Restriction::None)
+                || source.remote_url.is_some()
+            {
+                continue;
+            }
+            let TunerActivity::Active(session) = &source.activity else { continue };
+            if session.channel.stream_format != crate::config::StreamFormat::Ts
+                || session.handoff.is_none()
+                || session.priority().is_none_or(|priority| priority.highest_user_priority > user.priority)
+            {
+                continue;
+            }
+            let channel = session.channel.clone();
+            let priority = session.priority().unwrap().highest_user_priority;
+            let session_id = session.id;
+            let decoded = source.decoded;
+            for target_index in 0..self.tuners.len() {
+                let target = &self.tuners[target_index];
+                if target_index == source_index
+                    || target.remote_url.is_some()
+                    || target.decoded != decoded
+                    || !matches!(target.restriction, Restriction::None)
+                    || target.is_excluded_for(&channel)
+                    || !target.is_available_for(&channel)
+                {
+                    continue;
+                }
+                let Ok(command) = target.make_command(&channel, priority) else { continue };
+                let Ok(filters) = Self::make_filter_commands(target, &channel, &self.config.filters.tuner_filter) else { continue };
+                let (pipeline, output): (Option<CommandPipeline<TunerSessionId>>, tuner_handoff::Reader) = if RecisdbSession::matches(&command) {
+                    let target = &mut self.tuners[target_index];
+                    if target.recisdb.as_ref().is_some_and(|(running, _)| running != &command) { target.recisdb = None; }
+                    if target.recisdb.is_none() {
+                        let Ok(process) = RecisdbSession::spawn(&command) else { continue };
+                        target.recisdb = Some((command.clone(), process));
+                    }
+                    let reader = match target.recisdb.as_ref().unwrap().1.tune(&channel.channel).await {
+                        Ok(reader) => reader,
+                        Err(_) => { target.recisdb = None; continue; }
+                    };
+                    if filters.is_empty() {
+                        (None, Box::new(reader))
+                    } else {
+                        let Ok(mut pipeline) = spawn_pipeline(filters, session_id, "tuner", ctx) else { target.recisdb = None; continue };
+                        let (mut input, output) = pipeline.take_endpoints();
+                        ctx.spawn_task(async move { let _ = tokio::io::copy(&mut tokio::io::BufReader::new(reader), &mut input).await; });
+                        (Some(pipeline), Box::new(output))
+                    }
+                } else {
+                    self.tuners[target_index].recisdb = None;
+                    let mut commands = vec![command];
+                    commands.extend(filters);
+                    let Ok(mut pipeline) = spawn_pipeline(commands, session_id, "tuner", ctx) else { continue };
+                    let (_, output) = pipeline.take_endpoints();
+                    (Some(pipeline), Box::new(output))
+                };
+                let (reply, result) = tokio::sync::oneshot::channel();
+                let TunerActivity::Active(session) = &self.tuners[source_index].activity else { unreachable!() };
+                let sent = session.handoff.as_ref().unwrap().send(tuner_handoff::Candidate {
+                    reader: output, result: reply,
+                }).await;
+                if sent.is_err() || !matches!(result.await, Ok(true)) {
+                    self.tuners[target_index].recisdb = None;
+                    continue;
+                }
+                let activity = std::mem::replace(&mut self.tuners[source_index].activity, TunerActivity::Inactive);
+                let TunerActivity::Active(mut session) = activity else { unreachable!() };
+                session.pipeline = pipeline;
+                self.tuners[target_index].activity = TunerActivity::Active(session);
+                self.event_emitters.emit(Event::StatusChanged(target_index)).await;
+                self.event_emitters.emit(Event::StatusChanged(source_index)).await;
+                tracing::info!(source_index, target_index, %channel, "Tuner handoff completed");
+                return Some(source_index);
+            }
+        }
+        None
+    }
+
     async fn stop_streaming(
         &mut self,
         id: TunerSubscriptionId,
     ) -> Result<Option<TunerUser>, Error> {
-        let index = id.session_id.tuner_index;
+        let index = self.tuners.iter().position(|tuner| tuner.is_subscribed(&id))
+            .unwrap_or(id.session_id.tuner_index);
         let user = self.tuners[index].stop_streaming(id).await?;
         self.event_emitters.emit(Event::StatusChanged(index)).await;
         if self.tuners[index].is_available() {
@@ -781,9 +887,22 @@ pub struct StopStreaming {
     pub id: TunerSubscriptionId,
 }
 
+#[derive(Message)]
+struct CloseIdleRecisdb { index: usize, pid: u32, generation: u64 }
+
+#[async_trait]
+impl Handler<CloseIdleRecisdb> for TunerManager {
+    async fn handle(&mut self, msg: CloseIdleRecisdb, _ctx: &mut Context<Self>) {
+        let tuner = &mut self.tuners[msg.index];
+        if tuner.is_available() && tuner.idle_generation == msg.generation && tuner.recisdb.as_ref().and_then(|(_, process)| process.pid()) == Some(msg.pid) {
+            tuner.recisdb = None;
+        }
+    }
+}
+
 #[async_trait]
 impl Handler<StopStreaming> for TunerManager {
-    async fn handle(&mut self, msg: StopStreaming, _ctx: &mut Context<Self>) {
+    async fn handle(&mut self, msg: StopStreaming, ctx: &mut Context<Self>) {
         tracing::debug!(msg.name = "StopStreaming", %msg.id);
 
         if self.stopping {
@@ -791,12 +910,27 @@ impl Handler<StopStreaming> for TunerManager {
             return;
         }
 
+        let index = self.tuners.iter().position(|tuner| tuner.is_subscribed(&msg.id));
         match self.stop_streaming(msg.id).await {
             Ok(Some(user)) if user.is_short_term_user() => {
                 tracing::debug!(stream.id = %msg.id, "Streaming stopped");
             }
             _ => {
                 tracing::info!(stream.id = %msg.id, "Streaming stopped");
+            }
+        }
+        if let Some(index) = index {
+            let tuner = &mut self.tuners[index];
+            if tuner.is_available() {
+                if let Some(pid) = tuner.recisdb.as_ref().and_then(|(_, process)| process.pid()) {
+                    tuner.idle_generation += 1;
+                    let generation = tuner.idle_generation;
+                    let address = ctx.address().clone();
+                    ctx.spawn_task(async move {
+                        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                        address.emit(CloseIdleRecisdb { index, pid, generation }).await;
+                    });
+                }
             }
         }
     }
@@ -831,6 +965,9 @@ struct Tuner {
     command: String,
     time_limit: u64,
     decoded: bool,
+    handoff_enabled: bool,
+    recisdb: Option<(String, RecisdbSession)>,
+    idle_generation: u64,
     excluded_channels: Vec<ExcludedChannelConfig>,
     reserved_for: Option<TunerUserInfo>,
     restriction: Restriction,
@@ -859,6 +996,9 @@ impl Tuner {
             command: config.command.clone(),
             time_limit: config.time_limit,
             decoded: config.decoded,
+            handoff_enabled: false,
+            recisdb: None,
+            idle_generation: 0,
             excluded_channels: config.excluded_channels.clone(),
             reserved_for: None,
             restriction: Restriction::None,
@@ -959,6 +1099,7 @@ impl Tuner {
             self.activity = TunerActivity::Active(Box::new(TunerSession {
                 id, channel: channel.clone(), pipeline: None, broadcaster,
                 remote_pipelines: HashMap::new(), subscribers: HashMap::new(), next_serial_number: 1,
+                handoff: None,
             }));
             return Ok(());
         }
@@ -969,8 +1110,27 @@ impl Tuner {
                 return Err(err);
             }
         };
+        if RecisdbSession::matches(&command) {
+            if self.recisdb.as_ref().is_some_and(|(running, _)| running != &command) {
+                self.recisdb = None;
+            }
+            if self.recisdb.is_none() {
+                self.recisdb = Some((command.clone(), RecisdbSession::spawn(&command)?));
+            }
+            let reader = match self.recisdb.as_ref().unwrap().1.tune(&channel.channel).await {
+                Ok(reader) => reader,
+                Err(error) => { self.recisdb = None; return Err(error.into()); }
+            };
+            let session = match TunerSession::from_recisdb(self.index, channel, reader, filters, self.time_limit, self.handoff_enabled, ctx).await {
+                Ok(session) => session,
+                Err(error) => { self.recisdb = None; return Err(error); }
+            };
+            self.activity = TunerActivity::Active(Box::new(session));
+            return Ok(());
+        }
+        self.recisdb = None;
         self.activity
-            .activate(self.index, channel, command, filters, self.time_limit, ctx)
+            .activate(self.index, channel, command, filters, self.time_limit, self.handoff_enabled, ctx)
             .await
     }
 
@@ -1028,7 +1188,13 @@ impl Tuner {
     }
 
     fn get_mirakurun_model(&self) -> MirakurunTuner {
-        let (command, pid, users) = self.activity.get_mirakurun_models();
+        let (mut command, mut pid, users) = self.activity.get_mirakurun_models();
+        if self.is_active() {
+            if let Some((recisdb_command, process)) = &self.recisdb {
+                command = Some(recisdb_command.clone());
+                pid = process.pid();
+            }
+        }
 
         MirakurunTuner {
             index: self.index,
@@ -1109,6 +1275,7 @@ impl TunerActivity {
         command: String,
         filters: Vec<String>,
         time_limit: u64,
+        handoff_enabled: bool,
         ctx: &C,
     ) -> Result<(), Error>
     where
@@ -1117,7 +1284,7 @@ impl TunerActivity {
         match self {
             Self::Inactive => {
                 let session =
-                    TunerSession::new(tuner_index, channel, command, filters, time_limit, ctx)
+                    TunerSession::new(tuner_index, channel, command, filters, time_limit, handoff_enabled, ctx)
                         .await?;
                 *self = Self::Active(Box::new(session));
                 Ok(())
@@ -1211,15 +1378,49 @@ struct TunerSession {
     remote_pipelines: HashMap<u32, (Option<CommandPipeline<TunerSessionId>>, Address<Broadcaster>, tokio::task::JoinHandle<()>)>,
     subscribers: HashMap<u32, TunerUser>,
     next_serial_number: u32,
+    handoff: Option<tokio::sync::mpsc::Sender<tuner_handoff::Candidate>>,
 }
 
 impl TunerSession {
+    async fn from_recisdb<C: Spawn>(
+        tuner_index: usize,
+        channel: &EpgChannel,
+        reader: tokio::io::DuplexStream,
+        filters: Vec<String>,
+        time_limit: u64,
+        handoff_enabled: bool,
+        ctx: &C,
+    ) -> Result<Self, Error> {
+        let id = TunerSessionId::new(tuner_index);
+        let (pipeline, output): (Option<CommandPipeline<TunerSessionId>>, tuner_handoff::Reader) = if filters.is_empty() {
+            (None, Box::new(reader))
+        } else {
+            let mut pipeline = spawn_pipeline(filters, id, "tuner", ctx)?;
+            let (mut input, output) = pipeline.take_endpoints();
+            ctx.spawn_task(async move { let _ = tokio::io::copy(&mut tokio::io::BufReader::new(reader), &mut input).await; });
+            (Some(pipeline), Box::new(output))
+        };
+        let broadcaster = ctx.spawn_actor(Broadcaster::new(id, time_limit)).await;
+        let handoff = if handoff_enabled && channel.stream_format == crate::config::StreamFormat::Ts {
+            let (sender, requests) = tokio::sync::mpsc::channel(1);
+            let (writer, reader) = tokio::io::duplex(64 * 1024);
+            ctx.spawn_task(tuner_handoff::relay(output, writer, requests));
+            broadcaster.emit(BindStream(reader)).await;
+            Some(sender)
+        } else {
+            broadcaster.emit(BindStream(output)).await;
+            None
+        };
+        Ok(Self { id, channel: channel.clone(), pipeline, broadcaster, remote_pipelines: HashMap::new(), subscribers: HashMap::new(), next_serial_number: 1, handoff })
+    }
+
     async fn new<C>(
         tuner_index: usize,
         channel: &EpgChannel,
         command: String,
         mut filters: Vec<String>,
         time_limit: u64,
+        handoff_enabled: bool,
         ctx: &C,
     ) -> Result<TunerSession, Error>
     where
@@ -1237,7 +1438,16 @@ impl TunerSession {
         };
         let (_, output) = pipeline.take_endpoints();
         let broadcaster = ctx.spawn_actor(Broadcaster::new(id, time_limit)).await;
-        broadcaster.emit(BindStream(output)).await;
+        let handoff = if handoff_enabled && channel.stream_format == crate::config::StreamFormat::Ts {
+            let (sender, requests) = tokio::sync::mpsc::channel(1);
+            let (writer, reader) = tokio::io::duplex(64 * 1024);
+            ctx.spawn_task(tuner_handoff::relay(Box::new(output), writer, requests));
+            broadcaster.emit(BindStream(reader)).await;
+            Some(sender)
+        } else {
+            broadcaster.emit(BindStream(output)).await;
+            None
+        };
         tracing::debug!(session.id = %id, %channel, "Activated");
 
         Ok(TunerSession {
@@ -1248,11 +1458,12 @@ impl TunerSession {
             remote_pipelines: HashMap::new(),
             subscribers: HashMap::new(),
             next_serial_number: 1,
+            handoff,
         })
     }
 
     fn is_subscribed(&self, id: &TunerSubscriptionId) -> bool {
-        self.subscribers.contains_key(&id.serial_number)
+        self.id == id.session_id && self.subscribers.contains_key(&id.serial_number)
     }
 
     fn is_reuseable(&self, channel: &EpgChannel) -> bool {
